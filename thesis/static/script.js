@@ -26,13 +26,12 @@ function addMessage(type, text) {
 async function loadTasks() {
     try {
         const res = await fetch("/api/tasks");
-        const data = await res.json(); 
-        const tasks = data.tasks; // <-- Extract the array from the JSON response!
+        const tasks = await res.json();  // tasks is the array directly
 
         const taskList = document.getElementById("task-list");
         const taskCount = document.getElementById("task-count");
 
-        taskCount.textContent = tasks.length;
+        taskCount.textContent = tasks.length;  // line 35 - tasks must be the array
 
         if (tasks.length === 0) {
             taskList.innerHTML = `<p class="empty-msg">No pending tasks</p>`;
@@ -42,8 +41,9 @@ async function loadTasks() {
         taskList.innerHTML = tasks.map(task => {
             let dateHtml = "";
             if (task.due_date) {
-                // Just use the clean string Python already formatted for us!
+                
                 dateHtml = `<span class="task-due">⏰ ${escapeHTML(task.due_date)}</span>`;
+
             }
 
             return `
