@@ -42,7 +42,7 @@ def test_delete_task():
     assert result["task_id"] == 4
 
 def test_unknown_intent():
-    result = parse_message("hello there")
+    result = parse_message("purple banana clouds")
     assert result["intent"] == "unknown"
 
 def test_today_intent():
@@ -64,4 +64,21 @@ def test_add_task_with_need():
 def test_add_task_with_schedule():
     result = parse_message("schedule meeting tomorrow")
     assert result["intent"] == "add_task"
+
+def test_greeting_intent():
+    result = parse_message("hello there")
+
+    assert result["intent"] == "greeting"
+
+def test_complete_task_without_id():
+    result = parse_message("complete task")
+
+    assert result["intent"] == "complete_task"
+    assert result["task_id"] is None
+
+def test_delete_task_without_id():
+    result = parse_message("delete task")
+
+    assert result["intent"] == "delete_task"
+    assert result["task_id"] is None
 

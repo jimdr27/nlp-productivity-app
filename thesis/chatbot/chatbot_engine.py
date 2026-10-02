@@ -109,9 +109,11 @@ def parse_message(user_input):
             extracted_data["intent"] = "count_tasks"
 
     
-    # Fallback title
+    
+    # Fallback title — only trigger when there's truly nothing left after
+    # stripping filler/date words (bare command like "add" or "remind me")
     if extracted_data["intent"] == "add_task" and not extracted_data["task_title"]:
-        extracted_data["task_title"] = user_input.strip().capitalize()
+        extracted_data["task_title"] = None  # leave empty instead of using raw input
 
     # FALLBACK HINT — looks like a task description but no intent found
     if extracted_data["intent"] == "unknown" and len(doc) >= 2:

@@ -7,7 +7,10 @@ function escapeHTML(str) {
 function sanitizeResponse(str) {
     return escapeHTML(str)
         .replace(/\n/g, "<br>")
-        .replace(/&lt;br&gt;/gi, "<br>");
+        .replace(/&lt;br&gt;/gi, "<br>")
+        .replace(/&lt;b&gt;/gi, '<b>')
+        .replace(/&lt;\/b&gt;/gi, '</b>');
+
 }
 
 function addMessage(type, text) {
@@ -95,7 +98,8 @@ async function sendMessage(forcedMessage = null) {
         addMessage("bot", data.response);
         await loadTasks();  // refresh panel after every message
 
-    } catch {
+    } catch(error) {
+        console.error("Fetch error in sendMessage:", error);
         addMessage("bot", "⚠️ Server error");
     }
 

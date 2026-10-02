@@ -1,10 +1,20 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, session
 from datetime import datetime
 from services.task_service import add_task, get_tasks, complete_task, delete_task, log_interaction
 from chatbot.chatbot_engine import parse_message
 
-
 task_bp = Blueprint("tasks", __name__)
+
+def format_due_date(due):
+    if not due:
+        return None
+
+    try:
+        return datetime.strptime(
+            due, "%Y-%m-%d %H:%M"
+        ).strftime("%d %b at %H:%M")
+    except ValueError:
+        return due
 
 @task_bp.route("/tasks", methods=["GET"])
 def get_all_tasks():
@@ -13,7 +23,8 @@ def get_all_tasks():
         {
             "id": t.id,
             "title": t.title,
-            "due_date": t.due_date
+            "due_date": t.due_date,
+            "status": t.status
         }
         for t in tasks
     ])
@@ -36,29 +47,50 @@ def chat():
     if not message:
         return jsonify({"response": "Please type something!"})
 
+    # EMERGENCY EXIT — works regardless of pending state
+    if message.strip().lower() in {"cancel", "nevermind", "never mind", "stop"}:
+        if "pending_intent" in session:
+            session.pop("pending_intent", None)
+            log_interaction(message, "cancel_pending")
+            return jsonify({"response": "Okay, cancelled. What else can I help with?"})
+        # fall through to normal parsing if nothing was pending
+
+    # SLOT-FILLING: bot is waiting for a task title
+    if session.get("pending_intent") == "add_task":
+        # Guard: if this message clearly parses to a different real intent,
+        # don't swallow it as a title (e.g. "show tasks" while pending)
+        check = parse_message(message)
+        if check["intent"] not in ("add_task", "unknown", "unknown_hint"):
+            session.pop("pending_intent", None)
+            # let it fall through to normal handling below
+        else:
+            title = message.strip().capitalize()
+            add_task(title)
+            session.pop("pending_intent", None)
+            log_interaction(message, "add_task_slot_fill")
+            return jsonify({"response": f"Got it! I added '{title}'."})
+
     parsed = parse_message(message)
     intent = parsed["intent"]
     log_interaction(message, intent)
 
 
-    #  ADD TASK
+    # ADD TASK
     if intent == "add_task":
         title = parsed["task_title"]
         due = parsed["due_date"]
 
         if not title:
+            session["pending_intent"] = "add_task"
             return jsonify({"response": "What should I add?"})
 
         add_task(title, due)
 
         date_msg = ""
-        if due:
-            try:
-                formatted = datetime.strptime(due, "%Y-%m-%d %H:%M") \
-                                    .strftime("%d %b at %H:%M")
-                date_msg = f" Due: {formatted}."
-            except:
-                date_msg = f" Due: {due}."
+        formatted_date = format_due_date(due)
+
+        if formatted_date:
+            date_msg = f" Due: {formatted_date}."
 
         return jsonify({
             "response": f"Got it! I added '{title}'.{date_msg}"
@@ -118,6 +150,7 @@ def chat():
         })
 
     #  SHOW TASKS
+    # SHOW TASKS
     elif intent == "show_tasks":
         tasks = get_tasks()
 
@@ -125,21 +158,24 @@ def chat():
             return jsonify({"response": "You have no pending tasks! 🎉"})
 
         lines = []
-        task_data_list = []  
+        task_data_list = []
+
         for t in tasks:
             line = f"• [ID: {t.id}] {t.title}"
-            if t.due_date:
-                try:
-                    formatted = datetime.strptime(t.due_date, "%Y-%m-%d %H:%M").strftime("%d %b %H:%M")
-                    line += f" (Due: {formatted})"
-                except:
-                    line += f" (Due: {t.due_date})"
+            formatted_date = format_due_date(t.due_date)
+
+            if formatted_date:
+                line += f" (Due: {formatted_date})"
+
             lines.append(line)
-            task_data_list.append({"id": t.id, "title": t.title})  
+            task_data_list.append({
+                "id": t.id,
+                "title": t.title
+            })
 
         return jsonify({
             "response": "Here are your tasks:<br>" + "<br>".join(lines),
-            "tasks": task_data_list  
+            "tasks": task_data_list
         })
     
     elif intent == "help":
