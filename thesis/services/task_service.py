@@ -57,3 +57,46 @@ def search_tasks(query: str) -> List[Task]:
         """, (f"%{query}%",)).fetchall()
 
         return [Task(**dict(row)) for row in rows]
+
+def update_task(task_id: int, title: Optional[str] = None,
+                due_date: Optional[str] = None) -> bool:
+    if title is None and due_date is None:
+        return False
+
+    updates, values = [], []
+
+    if title is not None:
+        updates.append("title = ?")
+        values.append(title)
+    if due_date is not None:
+        updates.append("due_date = ?")
+        values.append(due_date)
+
+    values.append(task_id)
+
+    with get_connection() as conn:
+        cursor = conn.execute(
+            f"UPDATE tasks SET {', '.join(updates)} WHERE id = ? AND status = 'pending'",
+            values
+        )
+        return cursor.rowcount > 0
+
+
+def get_task(task_id: int) -> Optional[Task]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, title, due_date, status FROM tasks WHERE id = ?",
+            (task_id,)
+        ).fetchone()
+        return Task(**dict(row)) if row else None
+
+
+def restore_task(task: dict) -> None:
+    """Write a task snapshot back, re-creating it if it was deleted."""
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO tasks (id, title, due_date, status) VALUES (?, ?, ?, ?)",
+            (task["id"], task["title"], task["due_date"], task["status"])
+        )
+
+    

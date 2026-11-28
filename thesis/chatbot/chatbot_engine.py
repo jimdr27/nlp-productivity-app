@@ -1,6 +1,7 @@
 import spacy
 import dateparser
 from datetime import datetime
+import re
 
 nlp = None
 
@@ -13,6 +14,29 @@ def get_nlp():
 STRONG_ADD = {"add", "remind", "create", "schedule"}
 WEAK_ADD = {"need", "want"}
 
+EDIT_WORDS = {"rename", "edit", "update", "change", "reschedule", "move"}
+DATE_EDIT_WORDS = {"reschedule", "move", "due", "date", "deadline"}
+
+
+def _fill_edit_task(text, words, data, task_id):
+    data["intent"] = "edit_task"
+    data["task_id"] = task_id
+
+    match = re.search(r"\bto\b\s+(.+)$", text.lower().strip().rstrip(".!?"))
+    if not match:
+        return
+
+    new_value = match.group(1).strip()
+
+    if words & DATE_EDIT_WORDS:
+        parsed = dateparser.parse(
+            new_value,
+            settings={"PREFER_DATES_FROM": "future", "RELATIVE_BASE": datetime.now()}
+        )
+        if parsed:
+            data["due_date"] = parsed.strftime("%Y-%m-%d %H:%M")
+    else:
+        data["task_title"] = new_value.capitalize()
 
 def _fill_add_task(doc, data):
     data["intent"] = "add_task"
@@ -75,6 +99,14 @@ def parse_message(user_input):
     # 3. STRONG ADD
     elif words & STRONG_ADD:
         _fill_add_task(doc, extracted_data)
+
+    # 3a. UNDO
+    elif "undo" in words:
+        extracted_data["intent"] = "undo"
+
+    # 3b. EDIT TASK (needs an ID, so "change the oil" is not an edit)
+    elif words & EDIT_WORDS and task_id is not None:
+        _fill_edit_task(user_input, words, extracted_data, task_id)
 
     # 4. COMPLETE TASK
     elif words & {"complete", "finish", "done", "mark", "close"} and has_ref:

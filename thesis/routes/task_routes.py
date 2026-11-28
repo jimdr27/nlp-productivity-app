@@ -1,6 +1,10 @@
 from flask import Blueprint, request, jsonify, session
 from datetime import datetime
-from services.task_service import add_task, get_tasks, complete_task, delete_task, log_interaction, search_tasks
+from dataclasses import asdict
+from services.task_service import (
+    add_task, get_tasks, complete_task, delete_task, log_interaction,
+    search_tasks, update_task, get_task, restore_task
+)
 from chatbot.chatbot_engine import parse_message
 
 task_bp = Blueprint("tasks", __name__)
@@ -15,6 +19,17 @@ def format_due_date(due):
         ).strftime("%d %b at %H:%M")
     except ValueError:
         return due
+
+MAX_UNDO = 10
+
+def push_undo(entry):
+    stack = session.get("undo_stack", [])
+    stack.append(entry)
+    session["undo_stack"] = stack[-MAX_UNDO:]
+
+def snapshot(task_id):
+    task = get_task(task_id)
+    return asdict(task) if task else None
 
 @task_bp.route("/tasks", methods=["GET"])
 def get_all_tasks():
@@ -66,7 +81,8 @@ def chat():
             
         else:
             title = message.strip().capitalize()
-            add_task(title)
+            new_id = add_task(title)
+            push_undo({"type": "remove", "id": new_id, "label": f"adding '{title}'"})
             session.pop("pending_intent", None)
             log_interaction(message, "add_task_slot_fill")
             return jsonify({"response": f"Got it! I added '{title}'."})
@@ -85,7 +101,8 @@ def chat():
             session["pending_intent"] = "add_task"
             return jsonify({"response": "What should I add?"})
 
-        add_task(title, due)
+        new_id = add_task(title, due)
+        push_undo({"type": "remove", "id": new_id, "label": f"adding '{title}'"})
 
         date_msg = ""
         formatted_date = format_due_date(due)
@@ -106,7 +123,11 @@ def chat():
                 "response": "Which task ID would you like to complete? (e.g., 'complete task 2')"
             })
 
+        snap = snapshot(task_id)
         if complete_task(task_id):
+            if snap:
+                push_undo({"type": "restore", "task": snap,
+                           "label": f"completing '{snap['title']}'"})
             return jsonify({"response": f"Task {task_id} completed!"})
 
         return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
@@ -126,7 +147,11 @@ def chat():
                 "response": "Which task ID would you like to delete? (e.g., 'delete task 3')"
             })
 
+        snap = snapshot(task_id)
         if delete_task(task_id):
+            if snap:
+                push_undo({"type": "restore", "task": snap,
+                           "label": f"deleting '{snap['title']}'"})
             return jsonify({"response": f"Task {task_id} deleted."})
 
         return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
@@ -197,6 +222,9 @@ def chat():
                 "• <b>delete task</b> [id] — remove a task<br>"
                 "• <b>how many tasks</b> — count pending tasks<br><br>"
                 "• <b>find</b> [keyword] — search your tasks<br>"
+                "• <b>rename task</b> [id] <b>to</b> [new title]<br>"
+                "• <b>reschedule task</b> [id] <b>to</b> [date]<br>"
+                "• <b>undo</b> — reverse your last change<br>"
                 "You can also use the panel on the right to complete or delete tasks."
             )
         })
@@ -260,6 +288,48 @@ def chat():
             )
         })
 
+    # EDIT TASK
+    elif intent == "edit_task":
+        task_id = parsed["task_id"]
+        title = parsed["task_title"]
+        due = parsed["due_date"]
+
+        if title is None and due is None:
+            return jsonify({
+                "response": (
+                    "What should I change it to?<br>"
+                    "• <b>rename task</b> 2 <b>to</b> buy vegetables<br>"
+                    "• <b>reschedule task</b> 2 <b>to</b> friday"
+                )
+            })
+
+        if update_task(task_id, title=title, due_date=due):
+            changes = []
+            if title:
+                changes.append(f"title is now '{title}'")
+            if due:
+                changes.append(f"due {format_due_date(due)}")
+            return jsonify({"response": f"Task {task_id} updated: {', '.join(changes)}."})
+
+        return jsonify({"response": f"I couldn't find a pending task with ID {task_id}."})
+
+    # UNDO
+    elif intent == "undo":
+        stack = session.get("undo_stack", [])
+
+        if not stack:
+            return jsonify({"response": "There's nothing to undo."})
+
+        entry = stack.pop()
+        session["undo_stack"] = stack
+
+        if entry["type"] == "remove":
+            if not delete_task(entry["id"]):
+                return jsonify({"response": "That task no longer exists, so there's nothing to undo."})
+        else:
+            restore_task(entry["task"])
+
+        return jsonify({"response": f"Undid {entry['label']}."})
     
     # DEFAULT FALLBACK
     return jsonify({
