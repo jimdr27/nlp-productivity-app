@@ -10,6 +10,45 @@ def get_nlp():
         nlp = spacy.load("en_core_web_sm")
     return nlp
 
+STRONG_ADD = {"add", "remind", "create", "schedule"}
+WEAK_ADD = {"need", "want"}
+
+
+def _fill_add_task(doc, data):
+    data["intent"] = "add_task"
+    date_words = set()
+
+    for ent in doc.ents:
+        if ent.label_ in ("DATE", "TIME"):
+            parsed_date = dateparser.parse(
+                ent.text,
+                settings={
+                    "PREFER_DATES_FROM": "future",
+                    "RELATIVE_BASE": datetime.now()
+                }
+            )
+            if parsed_date:
+                data["due_date"] = parsed_date.strftime("%Y-%m-%d %H:%M")
+            date_words.update(ent.text.lower().split())
+
+    date_words.update({
+        "today", "tomorrow", "tonight", "next", "this", "in", "am", "pm"
+    })
+
+    filler_words = {
+        "add", "remind", "me", "to", "create", "schedule", "need", "want", "i",
+        "a", "task", "please", "could", "you", "for", "at", "by", "on", "my", "list"
+    }
+
+    task_words = [
+        token.text for token in doc
+        if token.text not in filler_words
+        and token.text not in date_words
+        and not token.is_punct
+    ]
+
+    if task_words:
+        data["task_title"] = " ".join(task_words).capitalize()
 
 def parse_message(user_input):
     doc = get_nlp()(user_input.lower())
@@ -21,98 +60,75 @@ def parse_message(user_input):
         "due_date": None
     }
 
-    lemmas = [token.lemma_ for token in doc]
+    words = {t.lemma_ for t in doc} | {t.text for t in doc}
+    task_id = next((int(t.text) for t in doc if t.text.isdigit()), None)
+    has_ref = task_id is not None or "task" in words
 
-    # HELP
-    if set(lemmas) & {"help", "how", "what", "guide", "command", "instruction", "use"}:
-            extracted_data["intent"] = "help"
-    
-    # COUNT TASKS
-    elif set(lemmas) & {"count", "many", "number", "total", "how"}:
-            if "task" in lemmas or "pending" in lemmas:
-                extracted_data["intent"] = "count_tasks"
+    # 1. COUNT TASKS
+    if words & {"many", "count", "total"} and "task" in words:
+        extracted_data["intent"] = "count_tasks"
 
-    #  ADD TASK
-    elif set(lemmas) & {"add", "remind", "create", "schedule", "need", "want", "have", "make", "set"}:
-        extracted_data["intent"] = "add_task"
+    # 2. HELP
+    elif words & {"help", "how", "command", "instruction", "guide"}:
+        extracted_data["intent"] = "help"
 
-        date_words = set()
+    # 3. STRONG ADD
+    elif words & STRONG_ADD:
+        _fill_add_task(doc, extracted_data)
 
-        
-        for ent in doc.ents:
-            if ent.label_ in ("DATE", "TIME"):
-                parsed_date = dateparser.parse(
-                    ent.text,
-                    settings={
-                        "PREFER_DATES_FROM": "future",
-                        "RELATIVE_BASE": datetime.now()
-                    }
-                )
+    # 4. COMPLETE TASK
+    elif words & {"complete", "finish", "done", "mark", "close"} and has_ref:
+        extracted_data["intent"] = "complete_task"
+        extracted_data["task_id"] = task_id
 
-                if parsed_date:
-                    extracted_data["due_date"] = parsed_date.strftime("%Y-%m-%d %H:%M")
+    # 5. DELETE TASK
+    elif words & {"delete", "remove", "cancel", "drop", "erase"} and has_ref:
+        extracted_data["intent"] = "delete_task"
+        extracted_data["task_id"] = task_id
 
-                for word in ent.text.lower().split():
-                    date_words.add(word)
+    # 6. SEARCH TASKS
+    elif words & {"find", "search"}:
+        extracted_data["intent"] = "search_tasks"
 
-        
-        filler_words = {
-            "add", "remind", "me", "to", "create", "a", "task",
-            "please", "could", "you", "for", "at", "by", "on", "my", "list"
+        search_fillers = {
+            "find", "search", "for", "task", "tasks", "my", "me", "the",
+            "a", "please", "with", "containing", "about"
         }
-
-        date_words.update({
-            "today", "tomorrow", "tonight", "next", "this", "in", "am", "pm"
-        })
-
-        task_words = [
+        query_words = [
             token.text for token in doc
-            if token.text.lower() not in filler_words
-            and token.text.lower() not in date_words
+            if token.text not in search_fillers
             and not token.is_punct
         ]
+        if query_words:
+            extracted_data["task_title"] = " ".join(query_words)
 
-        if task_words:
-            extracted_data["task_title"] = " ".join(task_words).capitalize()
-
-
-    elif "overdue" in lemmas:
+    # 7. OVERDUE TASKS 
+    elif "overdue" in words:
         extracted_data["intent"] = "show_overdue"
 
-    #  TODAY
-    elif "today" in lemmas:
+    # 8. TASKS TODAY
+    elif "today" in words:
         extracted_data["intent"] = "tasks_today"
 
-    #  SHOW
-    elif set(lemmas) & {"show", "list", "display", "see", "get", "view", "what"}:
+    # 9. SHOW TASKS
+    elif (
+        words & {"show", "list", "display", "see", "view"}
+        or ("what" in words and "task" in words)
+    ):
         extracted_data["intent"] = "show_tasks"
 
-    
+    # 10. WEAK ADD
+    elif words & WEAK_ADD:
+        _fill_add_task(doc, extracted_data)
 
-    #  COMPLETE
-    elif set(lemmas) & {"complete", "finish", "done", "finished", "completed", "mark", "close", "check"}:
-        extracted_data["intent"] = "complete_task"
-
-        for token in doc:
-            if token.like_num:
-                extracted_data["task_id"] = int(token.text)
-                break
-
-    # GREETING
-    elif set(lemmas) & {"hi", "hello", "hey", "greet", "morning", "afternoon", "evening", "sup", "howdy"}:
+    # 11. GREETING
+    elif words & {
+        "hi", "hello", "hey", "morning", "afternoon",
+        "evening", "sup", "howdy"
+    }:
         extracted_data["intent"] = "greeting"
 
-
-    #  DELETE
-    elif set(lemmas) & {"delete", "remove", "cancel", "clear", "drop", "erase"}:
-        extracted_data["intent"] = "delete_task"
-
-        for token in doc:
-            if token.like_num:
-                extracted_data["task_id"] = int(token.text)
-                break
-
-    
+    # FALLBACK HINT
     if extracted_data["intent"] == "unknown" and len(doc) >= 2:
         extracted_data["intent"] = "unknown_hint"
 

@@ -1,6 +1,6 @@
 from flask import Blueprint, request, jsonify, session
 from datetime import datetime
-from services.task_service import add_task, get_tasks, complete_task, delete_task, log_interaction
+from services.task_service import add_task, get_tasks, complete_task, delete_task, log_interaction, search_tasks
 from chatbot.chatbot_engine import parse_message
 
 task_bp = Blueprint("tasks", __name__)
@@ -196,6 +196,7 @@ def chat():
                 "• <b>complete task</b> [id] — mark a task as done<br>"
                 "• <b>delete task</b> [id] — remove a task<br>"
                 "• <b>how many tasks</b> — count pending tasks<br><br>"
+                "• <b>find</b> [keyword] — search your tasks<br>"
                 "You can also use the panel on the right to complete or delete tasks."
             )
         })
@@ -210,7 +211,45 @@ def chat():
         else:
             return jsonify({"response": f"You have <b>{count}</b> pending tasks."})
 
+    # SEARCH TASKS
+    elif intent == "search_tasks":
+        query = parsed["task_title"]
 
+        if not query:
+            return jsonify({
+                "response": "What would you like me to search for? (e.g., 'find dentist')"
+            })
+
+        results = search_tasks(query)
+
+        if not results:
+            return jsonify({"response": f"No pending tasks match '{query}'."})
+
+        lines = []
+        for t in results:
+            line = f"• [ID: {t.id}] {t.title}"
+            formatted_date = format_due_date(t.due_date)
+            if formatted_date:
+                line += f" (Due: {formatted_date})"
+            lines.append(line)
+
+        return jsonify({
+            "response": f"Found {len(results)} task(s) matching '{query}':<br>" + "<br>".join(lines)
+        })
+
+    # OVERDUE TASKS
+    elif intent == "show_overdue":
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        overdue = [t for t in get_tasks() if t.due_date and t.due_date < now]
+
+        if not overdue:
+            return jsonify({"response": "Nothing is overdue 🎉"})
+
+        lines = [
+            f"• [ID: {t.id}] {t.title} (Due: {format_due_date(t.due_date)})"
+            for t in overdue
+        ]
+        return jsonify({"response": "Overdue tasks:<br>" + "<br>".join(lines)})
 
     elif intent == "unknown_hint":
         return jsonify({

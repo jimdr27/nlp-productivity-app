@@ -47,3 +47,13 @@ def log_interaction(user_input: str, detected_intent: str) -> None:
             (user_input, detected_intent)
         )
 
+def search_tasks(query: str) -> List[Task]:
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT id, title, due_date, status
+            FROM tasks
+            WHERE status = 'pending' AND title LIKE ?
+            ORDER BY id DESC
+        """, (f"%{query}%",)).fetchall()
+
+        return [Task(**dict(row)) for row in rows]
