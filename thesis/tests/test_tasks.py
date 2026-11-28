@@ -30,7 +30,7 @@ def test_complete_task():
     task_id = tasks[0].id
     result = complete_task(task_id)
     assert result is True
-    assert get_tasks() == []  # no more pending tasks
+    assert get_tasks() == []  
 
 def test_complete_nonexistent_task():
     result = complete_task(9999)
@@ -53,4 +53,4 @@ def test_multiple_tasks_ordered():
     add_task("Second task")
     tasks = get_tasks()
     assert len(tasks) == 2
-    assert tasks[0].title == "Second task"  # ORDER BY id DESC
+    assert tasks[0].title == "Second task"  

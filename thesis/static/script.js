@@ -29,13 +29,12 @@ function addMessage(type, text) {
 async function loadTasks() {
     try {
         const res = await fetch("/api/tasks");
-        const tasks = await res.json();  // tasks is the array directly
+        const tasks = await res.json();  
 
         const taskList = document.getElementById("task-list");
         const taskCount = document.getElementById("task-count");
 
-        taskCount.textContent = tasks.length;  // line 35 - tasks must be the array
-
+        taskCount.textContent = tasks.length;  
         if (tasks.length === 0) {
             taskList.innerHTML = `<p class="empty-msg">No pending tasks</p>`;
             return;
@@ -50,7 +49,7 @@ async function loadTasks() {
             }
 
             return `
-                <div class="task-card">
+                <div class="task-card ${task.overdue ? 'overdue' : ''}">
                     <div class="task-info">
                         <span class="task-title">${escapeHTML(task.title)}</span>
                         ${dateHtml}
@@ -96,7 +95,7 @@ async function sendMessage(forcedMessage = null) {
 
         const data = await res.json();
         addMessage("bot", data.response);
-        await loadTasks();  // refresh panel after every message
+        await loadTasks();  
 
     } catch(error) {
         console.error("Fetch error in sendMessage:", error);
@@ -112,7 +111,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const input = document.getElementById("userInput");
     const btn = document.getElementById("sendBtn");
 
-    // Initial greeting
+    
     addMessage("bot", "Hello! I'm your task assistant.<br><br>You can try:<br>• add buy groceries<br>• show tasks<br>• complete task 1<br>• delete task 2<br>• show tasks today");
 
     input.focus();

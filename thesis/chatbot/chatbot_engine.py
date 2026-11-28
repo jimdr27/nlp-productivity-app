@@ -23,8 +23,17 @@ def parse_message(user_input):
 
     lemmas = [token.lemma_ for token in doc]
 
+    # HELP
+    if set(lemmas) & {"help", "how", "what", "guide", "command", "instruction", "use"}:
+            extracted_data["intent"] = "help"
+    
+    # COUNT TASKS
+    elif set(lemmas) & {"count", "many", "number", "total", "how"}:
+            if "task" in lemmas or "pending" in lemmas:
+                extracted_data["intent"] = "count_tasks"
+
     #  ADD TASK
-    if set(lemmas) & {"add", "remind", "create", "schedule", "need", "want", "have", "make", "set"}:
+    elif set(lemmas) & {"add", "remind", "create", "schedule", "need", "want", "have", "make", "set"}:
         extracted_data["intent"] = "add_task"
 
         date_words = set()
@@ -66,6 +75,10 @@ def parse_message(user_input):
         if task_words:
             extracted_data["task_title"] = " ".join(task_words).capitalize()
 
+
+    elif "overdue" in lemmas:
+        extracted_data["intent"] = "show_overdue"
+
     #  TODAY
     elif "today" in lemmas:
         extracted_data["intent"] = "tasks_today"
@@ -98,24 +111,8 @@ def parse_message(user_input):
             if token.like_num:
                 extracted_data["task_id"] = int(token.text)
                 break
-    
-    # HELP
-    elif set(lemmas) & {"help", "how", "what", "guide", "command", "instruction", "use"}:
-        extracted_data["intent"] = "help"
-
-    # COUNT TASKS
-    elif set(lemmas) & {"count", "many", "number", "total", "how"}:
-        if "task" in lemmas or "pending" in lemmas:
-            extracted_data["intent"] = "count_tasks"
 
     
-    
-    # Fallback title — only trigger when there's truly nothing left after
-    # stripping filler/date words (bare command like "add" or "remind me")
-    if extracted_data["intent"] == "add_task" and not extracted_data["task_title"]:
-        extracted_data["task_title"] = None  # leave empty instead of using raw input
-
-    # FALLBACK HINT — looks like a task description but no intent found
     if extracted_data["intent"] == "unknown" and len(doc) >= 2:
         extracted_data["intent"] = "unknown_hint"
 

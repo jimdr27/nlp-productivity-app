@@ -18,13 +18,15 @@ def format_due_date(due):
 
 @task_bp.route("/tasks", methods=["GET"])
 def get_all_tasks():
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
     tasks = get_tasks()
     return jsonify([
         {
             "id": t.id,
             "title": t.title,
             "due_date": t.due_date,
-            "status": t.status
+            "status": t.status,
+            "overdue": bool(t.due_date and t.due_date < now)
         }
         for t in tasks
     ])
@@ -47,22 +49,21 @@ def chat():
     if not message:
         return jsonify({"response": "Please type something!"})
 
-    # EMERGENCY EXIT — works regardless of pending state
+    
     if message.strip().lower() in {"cancel", "nevermind", "never mind", "stop"}:
         if "pending_intent" in session:
             session.pop("pending_intent", None)
             log_interaction(message, "cancel_pending")
             return jsonify({"response": "Okay, cancelled. What else can I help with?"})
-        # fall through to normal parsing if nothing was pending
+        
 
-    # SLOT-FILLING: bot is waiting for a task title
+    
     if session.get("pending_intent") == "add_task":
-        # Guard: if this message clearly parses to a different real intent,
-        # don't swallow it as a title (e.g. "show tasks" while pending)
+        
         check = parse_message(message)
         if check["intent"] not in ("add_task", "unknown", "unknown_hint"):
             session.pop("pending_intent", None)
-            # let it fall through to normal handling below
+            
         else:
             title = message.strip().capitalize()
             add_task(title)
@@ -130,7 +131,13 @@ def chat():
 
         return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
 
-
+    elif intent == "show_overdue":
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        tasks = [t for t in get_tasks() if t.due_date and t.due_date < now]
+        if not tasks:
+            return jsonify({"response": "Nothing is overdue 🎉"})
+        lines = [f"• [ID: {t.id}] {t.title} (Due: {format_due_date(t.due_date)})" for t in tasks]
+        return jsonify({"response": "Overdue tasks:<br>" + "<br>".join(lines)})
 
     #  TASKS DUE TODAY
     elif intent == "tasks_today":
@@ -149,7 +156,7 @@ def chat():
                         "<br>".join([f"• {t.title}" for t in tasks])
         })
 
-    #  SHOW TASKS
+    
     # SHOW TASKS
     elif intent == "show_tasks":
         tasks = get_tasks()

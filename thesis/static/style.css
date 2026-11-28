@@ -347,6 +347,13 @@ button:disabled {
     justify-content: center;
 }
 
+.task-card.overdue { 
+    border-color: #ff6347; 
+}
+.task-card.overdue .task-due { 
+    color: #ff6347; 
+}
+
 #chatbox::-webkit-scrollbar { width: 4px; }
 #chatbox::-webkit-scrollbar-track { background: transparent; }
 #chatbox::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
@@ -358,14 +365,14 @@ button:disabled {
         min-height: 95vh;
     }
     #main {
-        flex-direction: column; /* Stacks the columns on top of each other! */
+        flex-direction: column; 
         overflow: visible;
     }
     #chat-section {
         min-height: 500px;
     }
     #task-panel {
-        width: 100%; /* Makes the panel full width on phones */
+        width: 100%; 
         min-height: 300px;
     }
 }
