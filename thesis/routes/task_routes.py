@@ -5,7 +5,7 @@ from services.task_service import (
     add_task, get_tasks, complete_task, delete_task, log_interaction,
     search_tasks, update_task, get_task, restore_task
 )
-from chatbot.chatbot_engine import parse_message
+from chatbot.chatbot_engine import parse_message, extract_task_id
 
 task_bp = Blueprint("tasks", __name__)
 
@@ -30,6 +30,91 @@ def push_undo(entry):
 def snapshot(task_id):
     task = get_task(task_id)
     return asdict(task) if task else None
+
+CANCEL_WORDS = {"cancel", "nevermind", "never mind", "stop"}
+MAX_ATTEMPTS = 2
+
+
+def set_pending(intent, slot, **data):
+    session["pending"] = {"intent": intent, "slot": slot, "data": data, "attempts": 0}
+
+
+def clear_pending():
+    session.pop("pending", None)
+
+
+def do_complete(task_id):
+    snap = snapshot(task_id)
+    if complete_task(task_id):
+        if snap:
+            push_undo({"type": "restore", "task": snap,
+                       "label": f"completing '{snap['title']}'"})
+        return jsonify({"response": f"Task {task_id} completed!"})
+    return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
+
+
+def do_delete(task_id):
+    snap = snapshot(task_id)
+    if delete_task(task_id):
+        if snap:
+            push_undo({"type": "restore", "task": snap,
+                       "label": f"deleting '{snap['title']}'"})
+        return jsonify({"response": f"Task {task_id} deleted."})
+    return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
+
+
+def do_search(query):
+    results = search_tasks(query)
+    if not results:
+        return jsonify({"response": f"No pending tasks match '{query}'."})
+
+    lines = []
+    for t in results:
+        line = f"• [ID: {t.id}] {t.title}"
+        formatted = format_due_date(t.due_date)
+        if formatted:
+            line += f" (Due: {formatted})"
+        lines.append(line)
+
+    return jsonify({
+        "response": f"Found {len(results)} task(s) matching '{query}':<br>" + "<br>".join(lines)
+    })
+
+
+ID_ACTIONS = {"complete_task": do_complete, "delete_task": do_delete}
+
+
+def resolve_pending(pending, message):
+    """Try to fill the missing slot with this message. Always returns a response."""
+    intent, slot = pending["intent"], pending["slot"]
+
+    if slot == "title":
+        title = message.strip().capitalize()
+        due = pending["data"].get("due")
+        new_id = add_task(title, due)
+        push_undo({"type": "remove", "id": new_id, "label": f"adding '{title}'"})
+        clear_pending()
+        date_msg = f" Due: {format_due_date(due)}." if due else ""
+        return jsonify({"response": f"Got it! I added '{title}'.{date_msg}"})
+
+    if slot == "task_id":
+        task_id = extract_task_id(message)
+        if task_id is not None:
+            clear_pending()
+            return ID_ACTIONS[intent](task_id)
+
+    if slot == "keyword":
+        clear_pending()
+        return do_search(message.strip().lower())
+
+    # slot not filled: re-prompt, but give up after MAX_ATTEMPTS
+    pending["attempts"] += 1
+    if pending["attempts"] >= MAX_ATTEMPTS:
+        clear_pending()
+        return jsonify({"response": "I'll drop that for now. What else can I help with?"})
+
+    session["pending"] = pending  # reassign so Flask saves the change
+    return jsonify({"response": "I need a task number, for example <b>2</b>. (Say <b>cancel</b> to stop.)"})
 
 @task_bp.route("/tasks", methods=["GET"])
 def get_all_tasks():
@@ -65,27 +150,20 @@ def chat():
         return jsonify({"response": "Please type something!"})
 
     
-    if message.strip().lower() in {"cancel", "nevermind", "never mind", "stop"}:
-        if "pending_intent" in session:
-            session.pop("pending_intent", None)
-            log_interaction(message, "cancel_pending")
-            return jsonify({"response": "Okay, cancelled. What else can I help with?"})
+    if message.strip().lower() in CANCEL_WORDS and session.get("pending"):
+        clear_pending()
+        log_interaction(message, "cancel_pending")
+        return jsonify({"response": "Okay, cancelled. What else can I help with?"})
         
 
     
-    if session.get("pending_intent") == "add_task":
-        
+    pending = session.get("pending")
+    if pending:
         check = parse_message(message)
-        if check["intent"] not in ("add_task", "unknown", "unknown_hint"):
-            session.pop("pending_intent", None)
-            
-        else:
-            title = message.strip().capitalize()
-            new_id = add_task(title)
-            push_undo({"type": "remove", "id": new_id, "label": f"adding '{title}'"})
-            session.pop("pending_intent", None)
-            log_interaction(message, "add_task_slot_fill")
-            return jsonify({"response": f"Got it! I added '{title}'."})
+        if check["intent"] in ("unknown", "unknown_hint"):
+            log_interaction(message, f"{pending['intent']}_slot_fill")
+            return resolve_pending(pending, message)
+        clear_pending()  # a recognised command interrupts the pending action
 
     parsed = parse_message(message)
     intent = parsed["intent"]
@@ -98,7 +176,7 @@ def chat():
         due = parsed["due_date"]
 
         if not title:
-            session["pending_intent"] = "add_task"
+            set_pending("add_task", "title", due=due)  # keeps the date if one was given
             return jsonify({"response": "What should I add?"})
 
         new_id = add_task(title, due)
@@ -117,20 +195,10 @@ def chat():
     #  COMPLETE TASK
     elif intent == "complete_task":
         task_id = parsed["task_id"]
-
         if task_id is None:
-            return jsonify({
-                "response": "Which task ID would you like to complete? (e.g., 'complete task 2')"
-            })
-
-        snap = snapshot(task_id)
-        if complete_task(task_id):
-            if snap:
-                push_undo({"type": "restore", "task": snap,
-                           "label": f"completing '{snap['title']}'"})
-            return jsonify({"response": f"Task {task_id} completed!"})
-
-        return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
+            set_pending("complete_task", "task_id")
+            return jsonify({"response": "Which task ID would you like to complete? (e.g., <b>2</b>)"})
+        return do_complete(task_id)
 
     #  GREETING
     elif intent == "greeting":
@@ -141,20 +209,10 @@ def chat():
     #  DELETE TASK
     elif intent == "delete_task":
         task_id = parsed["task_id"]
-
         if task_id is None:
-            return jsonify({
-                "response": "Which task ID would you like to delete? (e.g., 'delete task 3')"
-            })
-
-        snap = snapshot(task_id)
-        if delete_task(task_id):
-            if snap:
-                push_undo({"type": "restore", "task": snap,
-                           "label": f"deleting '{snap['title']}'"})
-            return jsonify({"response": f"Task {task_id} deleted."})
-
-        return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
+            set_pending("delete_task", "task_id")
+            return jsonify({"response": "Which task ID would you like to delete? (e.g., <b>2</b>)"})
+        return do_delete(task_id)
 
     elif intent == "show_overdue":
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -242,28 +300,10 @@ def chat():
     # SEARCH TASKS
     elif intent == "search_tasks":
         query = parsed["task_title"]
-
         if not query:
-            return jsonify({
-                "response": "What would you like me to search for? (e.g., 'find dentist')"
-            })
-
-        results = search_tasks(query)
-
-        if not results:
-            return jsonify({"response": f"No pending tasks match '{query}'."})
-
-        lines = []
-        for t in results:
-            line = f"• [ID: {t.id}] {t.title}"
-            formatted_date = format_due_date(t.due_date)
-            if formatted_date:
-                line += f" (Due: {formatted_date})"
-            lines.append(line)
-
-        return jsonify({
-            "response": f"Found {len(results)} task(s) matching '{query}':<br>" + "<br>".join(lines)
-        })
+            set_pending("search_tasks", "keyword")
+            return jsonify({"response": "What would you like me to search for?"})
+        return do_search(query)
 
     # OVERDUE TASKS
     elif intent == "show_overdue":

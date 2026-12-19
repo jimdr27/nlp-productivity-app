@@ -17,6 +17,10 @@ WEAK_ADD = {"need", "want"}
 EDIT_WORDS = {"rename", "edit", "update", "change", "reschedule", "move"}
 DATE_EDIT_WORDS = {"reschedule", "move", "due", "date", "deadline"}
 
+def extract_task_id(text):
+    match = re.search(r"\d+", text)
+    return int(match.group()) if match else None
+
 
 def _fill_edit_task(text, words, data, task_id):
     data["intent"] = "edit_task"
