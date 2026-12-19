@@ -26,7 +26,7 @@ def get_tasks() -> List[Task]:
 def complete_task(task_id: int) -> bool:
     with get_connection() as conn:
         cursor = conn.execute(
-            "UPDATE tasks SET status = 'completed' WHERE id = ?",
+            "UPDATE tasks SET status = 'completed' WHERE id = ? AND status = 'pending'",
             (task_id,)
         )
         return cursor.rowcount > 0
@@ -35,7 +35,7 @@ def complete_task(task_id: int) -> bool:
 def delete_task(task_id: int) -> bool:
     with get_connection() as conn:
         cursor = conn.execute(
-            "DELETE FROM tasks WHERE id = ?",
+            "DELETE FROM tasks WHERE id = ? AND status = 'pending'",
             (task_id,)
         )
         return cursor.rowcount > 0

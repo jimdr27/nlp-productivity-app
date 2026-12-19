@@ -108,8 +108,8 @@ def parse_message(user_input):
     elif "undo" in words:
         extracted_data["intent"] = "undo"
 
-    # 3b. EDIT TASK (needs an ID, so "change the oil" is not an edit)
-    elif words & EDIT_WORDS and task_id is not None:
+    # 3b. EDIT TASK (needs an ID and the word "task")
+    elif words & EDIT_WORDS and task_id is not None and "task" in words:
         _fill_edit_task(user_input, words, extracted_data, task_id)
 
     # 4. COMPLETE TASK

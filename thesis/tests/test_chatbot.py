@@ -6,7 +6,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from chatbot.chatbot_engine import parse_message
 
 
-
 @pytest.mark.parametrize("message, expected", [
     # specific intents must not be swallowed by broader ones
     ("how many tasks do I have", "count_tasks"),
@@ -23,16 +22,111 @@ from chatbot.chatbot_engine import parse_message
     ("remind me to find my keys", "add_task"),
     ("add delete old files", "add_task"),
     ("remind me to finish the report", "add_task"),
+    ("remind me to undo the changes", "add_task"),
     # weak verbs only apply when nothing else matches
     ("I need to call the doctor", "add_task"),
     ("I need to finish the report", "add_task"),
     ("I want to see my tasks", "show_tasks"),
+    ("I need to change the oil", "add_task"),
+    # edit: needs an ID and the word "task", and beats complete
+    ("rename task 2 to buy vegetables", "edit_task"),
+    ("rename task 2 to finish report", "edit_task"),
+    ("reschedule task 3 to tomorrow", "edit_task"),
+    # undo
+    ("undo", "undo"),
+    ("undo delete task 2", "undo"),
+    ("how do I undo", "help"),
     # deliberately not matched
     ("get milk", "unknown_hint"),
     ("I have a dentist appointment tomorrow", "unknown_hint"),
+    ("move my meeting to 3pm", "unknown_hint"),
+    ("change the report to 5 pages", "unknown_hint"),
 ])
 def test_intent_collisions(message, expected):
     assert parse_message(message)["intent"] == expected
+
+
+# --- add ---
+
+def test_add_task_basic():
+    result = parse_message("add buy groceries")
+    assert result["intent"] == "add_task"
+    assert result["task_title"] is not None
+
+
+def test_add_task_with_remind():
+    result = parse_message("remind me to call mom")
+    assert result["intent"] == "add_task"
+
+
+def test_add_task_with_date():
+    result = parse_message("add dentist appointment tomorrow")
+    assert result["intent"] == "add_task"
+    assert result["due_date"] is not None
+
+
+def test_add_task_with_need():
+    result = parse_message("I need to call the doctor")
+    assert result["intent"] == "add_task"
+
+
+def test_add_task_with_schedule():
+    result = parse_message("schedule meeting tomorrow")
+    assert result["intent"] == "add_task"
+
+
+def test_title_is_clean():
+    assert parse_message("I need to call the doctor")["task_title"] == "Call the doctor"
+
+
+# --- show / help / greeting ---
+
+def test_list_tasks():
+    assert parse_message("list tasks")["intent"] == "show_tasks"
+
+
+def test_help_intent():
+    assert parse_message("help")["intent"] == "help"
+
+
+def test_greeting_intent():
+    assert parse_message("hello there")["intent"] == "greeting"
+
+
+# --- complete / delete ---
+
+def test_complete_task():
+    result = parse_message("complete task 3")
+    assert result["intent"] == "complete_task"
+    assert result["task_id"] == 3
+
+
+def test_finish_task():
+    result = parse_message("I finished task 2")
+    assert result["intent"] == "complete_task"
+    assert result["task_id"] == 2
+
+
+def test_delete_task():
+    result = parse_message("delete task 4")
+    assert result["intent"] == "delete_task"
+    assert result["task_id"] == 4
+
+
+def test_complete_task_without_id():
+    result = parse_message("complete task")
+    assert result["intent"] == "complete_task"
+    assert result["task_id"] is None
+
+
+def test_delete_task_without_id():
+    result = parse_message("delete task")
+    assert result["intent"] == "delete_task"
+    assert result["task_id"] is None
+
+
+def test_multi_digit_id():
+    assert parse_message("delete task 12")["task_id"] == 12
 
 
 def test_number_word_does_not_crash():
@@ -41,87 +135,7 @@ def test_number_word_does_not_crash():
     assert result["task_id"] is None
 
 
-def test_multi_digit_id():
-    assert parse_message("delete task 12")["task_id"] == 12
-
-
-def test_title_is_clean():
-    assert parse_message("I need to call the doctor")["task_title"] == "Call the doctor"
-
-
-def test_unknown_single_word():
-    assert parse_message("asdf")["intent"] == "unknown"
-
-
-def test_unknown_hint_for_phrases():
-    assert parse_message("purple banana clouds")["intent"] == "unknown_hint"
-
-def test_add_task_basic():
-    result = parse_message("add buy groceries")
-    assert result["intent"] == "add_task"
-    assert result["task_title"] is not None
-
-def test_add_task_with_remind():
-    result = parse_message("remind me to call mom")
-    assert result["intent"] == "add_task"
-
-def test_add_task_with_date():
-    result = parse_message("add dentist appointment tomorrow")
-    assert result["intent"] == "add_task"
-    assert result["due_date"] is not None
-
-
-
-def test_list_tasks():
-    result = parse_message("list tasks")
-    assert result["intent"] == "show_tasks"
-
-def test_complete_task():
-    result = parse_message("complete task 3")
-    assert result["intent"] == "complete_task"
-    assert result["task_id"] == 3
-
-def test_finish_task():
-    result = parse_message("I finished task 2")
-    assert result["intent"] == "complete_task"
-    assert result["task_id"] == 2
-
-def test_delete_task():
-    result = parse_message("delete task 4")
-    assert result["intent"] == "delete_task"
-    assert result["task_id"] == 4
-
-
-def test_help_intent():
-    result = parse_message("help")
-    assert result["intent"] == "help"
-
-
-
-def test_add_task_with_need():
-    result = parse_message("I need to call the doctor")
-    assert result["intent"] == "add_task"
-
-def test_add_task_with_schedule():
-    result = parse_message("schedule meeting tomorrow")
-    assert result["intent"] == "add_task"
-
-def test_greeting_intent():
-    result = parse_message("hello there")
-
-    assert result["intent"] == "greeting"
-
-def test_complete_task_without_id():
-    result = parse_message("complete task")
-
-    assert result["intent"] == "complete_task"
-    assert result["task_id"] is None
-
-def test_delete_task_without_id():
-    result = parse_message("delete task")
-
-    assert result["intent"] == "delete_task"
-    assert result["task_id"] is None
+# --- search ---
 
 def test_search_extracts_keyword():
     result = parse_message("find dentist")
@@ -134,3 +148,35 @@ def test_search_without_keyword():
     assert result["intent"] == "search_tasks"
     assert result["task_title"] is None
 
+
+# --- edit ---
+
+def test_edit_extracts_title():
+    result = parse_message("rename task 2 to buy vegetables")
+    assert result["task_id"] == 2
+    assert result["task_title"] == "Buy vegetables"
+
+
+def test_edit_extracts_date():
+    result = parse_message("reschedule task 3 to tomorrow")
+    assert result["task_id"] == 3
+    assert result["due_date"] is not None
+    assert result["task_title"] is None
+
+
+def test_edit_without_new_value():
+    result = parse_message("rename task 2")
+    assert result["intent"] == "edit_task"
+    assert result["task_id"] == 2
+    assert result["task_title"] is None
+    assert result["due_date"] is None
+
+
+# --- unknown ---
+
+def test_unknown_single_word():
+    assert parse_message("asdf")["intent"] == "unknown"
+
+
+def test_unknown_hint_for_phrases():
+    assert parse_message("purple banana clouds")["intent"] == "unknown_hint"

@@ -6,6 +6,7 @@ from services.task_service import (
     search_tasks, update_task, get_task, restore_task
 )
 from chatbot.chatbot_engine import parse_message, extract_task_id
+import time
 
 task_bp = Blueprint("tasks", __name__)
 
@@ -21,6 +22,21 @@ def format_due_date(due):
         return due
 
 MAX_UNDO = 10
+
+def remember_task(task_id, title):
+    session["last_task"] = {"id": task_id, "title": title, "at": time.time()}
+
+
+def forget_task(task_id):
+    """Forget the remembered task, but only if it's the one that just went away."""
+    last = session.get("last_task")
+    if last and last["id"] == task_id:
+        session.pop("last_task", None)
+
+
+def remember_if_single(tasks):
+    if len(tasks) == 1:
+        remember_task(tasks[0].id, tasks[0].title)
 
 def push_undo(entry):
     stack = session.get("undo_stack", [])
@@ -49,6 +65,7 @@ def do_complete(task_id):
         if snap:
             push_undo({"type": "restore", "task": snap,
                        "label": f"completing '{snap['title']}'"})
+        forget_task(task_id)
         return jsonify({"response": f"Task {task_id} completed!"})
     return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
 
@@ -59,6 +76,7 @@ def do_delete(task_id):
         if snap:
             push_undo({"type": "restore", "task": snap,
                        "label": f"deleting '{snap['title']}'"})
+        forget_task(task_id)
         return jsonify({"response": f"Task {task_id} deleted."})
     return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
 
@@ -67,6 +85,8 @@ def do_search(query):
     results = search_tasks(query)
     if not results:
         return jsonify({"response": f"No pending tasks match '{query}'."})
+
+    remember_if_single(results)
 
     lines = []
     for t in results:
@@ -93,6 +113,7 @@ def resolve_pending(pending, message):
         due = pending["data"].get("due")
         new_id = add_task(title, due)
         push_undo({"type": "remove", "id": new_id, "label": f"adding '{title}'"})
+        remember_task(new_id, title)
         clear_pending()
         date_msg = f" Due: {format_due_date(due)}." if due else ""
         return jsonify({"response": f"Got it! I added '{title}'.{date_msg}"})
@@ -181,6 +202,7 @@ def chat():
 
         new_id = add_task(title, due)
         push_undo({"type": "remove", "id": new_id, "label": f"adding '{title}'"})
+        remember_task(new_id, title)
 
         date_msg = ""
         formatted_date = format_due_date(due)
@@ -214,13 +236,7 @@ def chat():
             return jsonify({"response": "Which task ID would you like to delete? (e.g., <b>2</b>)"})
         return do_delete(task_id)
 
-    elif intent == "show_overdue":
-        now = datetime.now().strftime("%Y-%m-%d %H:%M")
-        tasks = [t for t in get_tasks() if t.due_date and t.due_date < now]
-        if not tasks:
-            return jsonify({"response": "Nothing is overdue 🎉"})
-        lines = [f"• [ID: {t.id}] {t.title} (Due: {format_due_date(t.due_date)})" for t in tasks]
-        return jsonify({"response": "Overdue tasks:<br>" + "<br>".join(lines)})
+    
 
     #  TASKS DUE TODAY
     elif intent == "tasks_today":
@@ -236,7 +252,7 @@ def chat():
 
         return jsonify({
             "response": "Today's tasks:<br>" +
-                        "<br>".join([f"• {t.title}" for t in tasks])
+                        "<br>".join([f"• [ID: {t.id}] {t.title}" for t in tasks])
         })
 
     
@@ -246,6 +262,8 @@ def chat():
 
         if not tasks:
             return jsonify({"response": "You have no pending tasks! 🎉"})
+
+        remember_if_single(tasks)
 
         lines = []
         task_data_list = []
@@ -278,11 +296,11 @@ def chat():
                 "• <b>show tasks today</b> — list tasks due today<br>"
                 "• <b>complete task</b> [id] — mark a task as done<br>"
                 "• <b>delete task</b> [id] — remove a task<br>"
-                "• <b>how many tasks</b> — count pending tasks<br><br>"
+                "• <b>how many tasks</b> — count pending tasks<br>"
                 "• <b>find</b> [keyword] — search your tasks<br>"
                 "• <b>rename task</b> [id] <b>to</b> [new title]<br>"
                 "• <b>reschedule task</b> [id] <b>to</b> [date]<br>"
-                "• <b>undo</b> — reverse your last change<br>"
+                "• <b>undo</b> — reverse your last change<br><br>"
                 "You can also use the panel on the right to complete or delete tasks."
             )
         })
@@ -343,16 +361,23 @@ def chat():
                 )
             })
 
+        snap = snapshot(task_id)
         if update_task(task_id, title=title, due_date=due):
             changes = []
             if title:
                 changes.append(f"title is now '{title}'")
             if due:
                 changes.append(f"due {format_due_date(due)}")
+
+            if snap:
+                push_undo({"type": "restore", "task": snap,
+                           "label": f"editing '{snap['title']}'"})
+                remember_task(task_id, title if title else snap["title"])
             return jsonify({"response": f"Task {task_id} updated: {', '.join(changes)}."})
 
         return jsonify({"response": f"I couldn't find a pending task with ID {task_id}."})
 
+    
     # UNDO
     elif intent == "undo":
         stack = session.get("undo_stack", [])
@@ -366,8 +391,10 @@ def chat():
         if entry["type"] == "remove":
             if not delete_task(entry["id"]):
                 return jsonify({"response": "That task no longer exists, so there's nothing to undo."})
+            forget_task(entry["id"])
         else:
             restore_task(entry["task"])
+            remember_task(entry["task"]["id"], entry["task"]["title"])
 
         return jsonify({"response": f"Undid {entry['label']}."})
     
