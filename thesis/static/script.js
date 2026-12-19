@@ -13,6 +13,11 @@ function sanitizeResponse(str) {
 
 }
 
+function setStatus(online) {
+    document.getElementById("status-dot").style.background =
+        online ? "var(--accent)" : "#ff6347";
+}
+
 function addMessage(type, text) {
     const chatbox = document.getElementById("chatbox");
     const safeText = type === "bot" ? sanitizeResponse(text) : escapeHTML(text);
@@ -30,7 +35,7 @@ async function loadTasks() {
     try {
         const res = await fetch("/api/tasks");
         const tasks = await res.json();  
-
+        setStatus(true);
         const taskList = document.getElementById("task-list");
         const taskCount = document.getElementById("task-count");
 
@@ -64,6 +69,7 @@ async function loadTasks() {
 
     } catch (error) {
         console.error("Could not load tasks", error);
+        setStatus(false);
     }
 }
 
@@ -94,12 +100,14 @@ async function sendMessage(forcedMessage = null) {
         });
 
         const data = await res.json();
+        setStatus(true);
         addMessage("bot", data.response);
         await loadTasks();  
 
     } catch(error) {
         console.error("Fetch error in sendMessage:", error);
         addMessage("bot", "⚠️ Server error");
+        setStatus(true);
     }
 
     btn.disabled = false;
