@@ -5,8 +5,10 @@ from services.task_service import (
     add_task, get_tasks, complete_task, delete_task, log_interaction,
     search_tasks, update_task, get_task, restore_task
 )
-from chatbot.chatbot_engine import parse_message, extract_task_id
+from chatbot.chatbot_engine import parse_message, extract_task_id, refers_to_previous
 import time
+
+
 
 task_bp = Blueprint("tasks", __name__)
 
@@ -37,6 +39,8 @@ def forget_task(task_id):
 def remember_if_single(tasks):
     if len(tasks) == 1:
         remember_task(tasks[0].id, tasks[0].title)
+    elif len(tasks) > 1:
+        session.pop("last_task", None)  # "it" would be ambiguous
 
 def push_undo(entry):
     stack = session.get("undo_stack", [])
@@ -48,6 +52,21 @@ def snapshot(task_id):
     return asdict(task) if task else None
 
 CANCEL_WORDS = {"cancel", "nevermind", "never mind", "stop"}
+
+NO_CONTEXT_MSG = (
+    "I'm not sure which task you mean. "
+    "Tell me its number, for example <b>complete task 2</b>."
+)
+
+
+def is_cancel(message):
+    text = message.strip().lower().rstrip(".!")
+    if text in CANCEL_WORDS:
+        return True
+    first = text.split()[0] if text else ""
+    # "cancel that", "never mind it"; but not "cancel task 3"
+    return first in {"cancel", "nevermind", "stop"} and refers_to_previous(text)
+
 MAX_ATTEMPTS = 2
 
 
@@ -66,7 +85,8 @@ def do_complete(task_id):
             push_undo({"type": "restore", "task": snap,
                        "label": f"completing '{snap['title']}'"})
         forget_task(task_id)
-        return jsonify({"response": f"Task {task_id} completed!"})
+        return jsonify({"response": f"Task {task_id} ('{snap['title']}') completed!" if snap
+                        else f"Task {task_id} completed!"})
     return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
 
 
@@ -77,7 +97,8 @@ def do_delete(task_id):
             push_undo({"type": "restore", "task": snap,
                        "label": f"deleting '{snap['title']}'"})
         forget_task(task_id)
-        return jsonify({"response": f"Task {task_id} deleted."})
+        return jsonify({"response": f"Task {task_id} ('{snap['title']}') deleted." if snap
+                        else f"Task {task_id} deleted."})
     return jsonify({"response": f"I couldn't find a task with ID {task_id}."})
 
 
@@ -120,6 +141,9 @@ def resolve_pending(pending, message):
 
     if slot == "task_id":
         task_id = extract_task_id(message)
+        if task_id is None and refers_to_previous(message):
+            last = session.get("last_task")
+            task_id = last["id"] if last else None
         if task_id is not None:
             clear_pending()
             return ID_ACTIONS[intent](task_id)
@@ -171,12 +195,11 @@ def chat():
         return jsonify({"response": "Please type something!"})
 
     
-    if message.strip().lower() in CANCEL_WORDS and session.get("pending"):
-        clear_pending()
+    if is_cancel(message) and session.get("pending"):
         log_interaction(message, "cancel_pending")
         return jsonify({"response": "Okay, cancelled. What else can I help with?"})
         
-
+    
     
     pending = session.get("pending")
     if pending:
@@ -190,6 +213,12 @@ def chat():
     intent = parsed["intent"]
     log_interaction(message, intent)
 
+    # Phase 3: fill a missing task ID from conversational memory
+    if parsed["refers_back"] and parsed["task_id"] is None:
+        last = session.get("last_task")
+        if not last:
+            return jsonify({"response": NO_CONTEXT_MSG})
+        parsed["task_id"] = last["id"]
 
     # ADD TASK
     if intent == "add_task":
@@ -301,6 +330,7 @@ def chat():
                 "• <b>rename task</b> [id] <b>to</b> [new title]<br>"
                 "• <b>reschedule task</b> [id] <b>to</b> [date]<br>"
                 "• <b>undo</b> — reverse your last change<br><br>"
+                "• <b>complete it</b>, <b>delete that</b>, <b>rename it to</b> [title] — refer to the last task<br>"
                 "You can also use the panel on the right to complete or delete tasks."
             )
         })

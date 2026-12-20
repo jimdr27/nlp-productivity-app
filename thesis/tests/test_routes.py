@@ -269,12 +269,12 @@ def test_search_single_result_remembers(client):
     assert last_task(client)["title"] == "Book dentist"
 
 
-def test_search_multiple_results_keeps_memory(client):
+def test_search_multiple_results_forgets_memory(client):
     say(client, "add buy milk")
     say(client, "add buy bread")
     say(client, "add call mom")
     say(client, "find buy")
-    assert last_task(client)["title"] == "Call mom"
+    assert last_task(client) is None
 
 
 def test_show_single_task_remembers(client):
@@ -294,3 +294,71 @@ def test_undo_add_forgets_task(client):
     say(client, "add buy milk")
     say(client, "undo")
     assert last_task(client) is None
+
+def test_complete_it_targets_last_added(client):
+    say(client, "add buy milk")
+    say(client, "add call mom")
+    assert "Call mom" in say(client, "complete it")
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
+
+
+def test_delete_that_after_single_search(client):
+    say(client, "add book dentist")
+    say(client, "add buy milk")
+    say(client, "find dentist")
+    say(client, "delete that")
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
+
+
+def test_rename_it(client):
+    say(client, "add buy milk")
+    say(client, "rename it to buy vegetables")
+    assert get_tasks()[0].title == "Buy vegetables"
+
+
+def test_reschedule_it_with_time(client):
+    say(client, "add buy milk")
+    say(client, "reschedule it to tomorrow at 3pm")
+    assert get_tasks()[0].due_date is not None
+
+
+def test_reference_without_context(client):
+    assert "not sure which task" in say(client, "complete it")
+
+
+def test_reference_after_list_is_ambiguous(client):
+    say(client, "add buy milk")
+    say(client, "add call mom")
+    say(client, "show tasks")
+    assert "not sure which task" in say(client, "delete it")
+    assert len(get_tasks()) == 2
+
+
+def test_reference_after_complete_is_forgotten(client):
+    say(client, "add buy milk")
+    say(client, "complete task 1")
+    assert "not sure which task" in say(client, "delete it")
+
+
+def test_slot_answer_can_be_a_reference(client):
+    say(client, "add buy milk")
+    say(client, "add call mom")
+    say(client, "complete task")
+    assert "completed" in say(client, "that one")
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
+
+
+def test_cancel_that_clears_pending(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    assert "cancelled" in say(client, "cancel that")
+    say(client, "1")
+    assert len(get_tasks()) == 1
+
+
+def test_it_works_after_undo(client):
+    say(client, "add buy milk")
+    say(client, "add call mom")
+    say(client, "delete task 2")
+    say(client, "undo")
+    assert "Call mom" in say(client, "complete it")

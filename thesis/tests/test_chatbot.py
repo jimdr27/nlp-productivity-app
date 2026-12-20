@@ -41,6 +41,19 @@ from chatbot.chatbot_engine import parse_message
     ("I have a dentist appointment tomorrow", "unknown_hint"),
     ("move my meeting to 3pm", "unknown_hint"),
     ("change the report to 5 pages", "unknown_hint"),
+    # references to the previous task
+    ("complete it", "complete_task"),
+    ("delete that", "delete_task"),
+    ("mark it as done", "complete_task"),
+    ("complete the last task", "complete_task"),
+    ("delete the previous task", "delete_task"),
+    ("rename it to buy bread", "edit_task"),
+    ("reschedule that to friday", "edit_task"),
+    ("reschedule it to tomorrow at 3pm", "edit_task"),
+    # references must not hijack other intents
+    ("I need to finish that report", "add_task"),
+    ("remind me to call him about it", "add_task"),
+    ("cancel that", "unknown_hint"),
 ])
 def test_intent_collisions(message, expected):
     assert parse_message(message)["intent"] == expected
@@ -180,3 +193,25 @@ def test_unknown_single_word():
 
 def test_unknown_hint_for_phrases():
     assert parse_message("purple banana clouds")["intent"] == "unknown_hint"
+
+def test_reference_sets_flag_without_id():
+    result = parse_message("complete it")
+    assert result["refers_back"] is True
+    assert result["task_id"] is None
+
+
+def test_explicit_id_is_not_a_reference():
+    result = parse_message("complete task 3")
+    assert result["refers_back"] is False
+    assert result["task_id"] == 3
+
+
+def test_last_week_is_not_a_reference():
+    assert parse_message("delete tasks from last week")["refers_back"] is False
+
+
+def test_time_after_to_is_not_a_task_id():
+    result = parse_message("reschedule it to tomorrow at 3pm")
+    assert result["task_id"] is None
+    assert result["refers_back"] is True
+    assert result["due_date"] is not None

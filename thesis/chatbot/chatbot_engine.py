@@ -17,6 +17,17 @@ WEAK_ADD = {"need", "want"}
 EDIT_WORDS = {"rename", "edit", "update", "change", "reschedule", "move"}
 DATE_EDIT_WORDS = {"reschedule", "move", "due", "date", "deadline"}
 
+COMPLETE_WORDS = {"complete", "finish", "done", "mark", "close"}
+DELETE_WORDS = {"delete", "remove", "cancel", "drop", "erase"}
+
+REF_PATTERN = re.compile(
+    r"\b(it|that|this one|(?:previous|last|latest)\s+(?:task|one))\b"
+)
+
+
+def refers_to_previous(text):
+    return bool(REF_PATTERN.search(text.lower()))
+
 def extract_task_id(text):
     match = re.search(r"\d+", text)
     return int(match.group()) if match else None
@@ -79,18 +90,34 @@ def _fill_add_task(doc, data):
         data["task_title"] = " ".join(task_words).capitalize()
 
 def parse_message(user_input):
-    doc = get_nlp()(user_input.lower())
+    text = user_input.lower()
+    doc = get_nlp()(text)
 
     extracted_data = {
         "intent": "unknown",
         "task_title": None,
         "task_id": None,
-        "due_date": None
+        "due_date": None,
+        "refers_back": False
     }
 
     words = {t.lemma_ for t in doc} | {t.text for t in doc}
-    task_id = next((int(t.text) for t in doc if t.text.isdigit()), None)
-    has_ref = task_id is not None or "task" in words
+
+    to_match = re.search(r"\bto\b", text)
+    cut = to_match.start() if to_match else len(text)
+    task_id = next(
+        (int(t.text) for t in doc if t.text.isdecimal() and t.idx < cut), None
+    )
+
+    refers_back = (
+        task_id is None
+        and refers_to_previous(text)
+        and not (words & WEAK_ADD)
+    )
+    has_ref = task_id is not None or "task" in words or refers_back
+
+    # "cancel that" is a way to abort, not a way to delete
+    delete_words = DELETE_WORDS - {"cancel"} if refers_back else DELETE_WORDS
 
     # 1. COUNT TASKS
     if words & {"many", "count", "total"} and "task" in words:
@@ -108,19 +135,24 @@ def parse_message(user_input):
     elif "undo" in words:
         extracted_data["intent"] = "undo"
 
-    # 3b. EDIT TASK (needs an ID and the word "task")
-    elif words & EDIT_WORDS and task_id is not None and "task" in words:
+    # 3b. EDIT TASK (an ID plus the word "task", or a reference like "it")
+    elif words & EDIT_WORDS and (
+        (task_id is not None and "task" in words) or refers_back
+    ):
         _fill_edit_task(user_input, words, extracted_data, task_id)
+        extracted_data["refers_back"] = refers_back
 
     # 4. COMPLETE TASK
-    elif words & {"complete", "finish", "done", "mark", "close"} and has_ref:
+    elif words & COMPLETE_WORDS and has_ref:
         extracted_data["intent"] = "complete_task"
         extracted_data["task_id"] = task_id
+        extracted_data["refers_back"] = refers_back
 
     # 5. DELETE TASK
-    elif words & {"delete", "remove", "cancel", "drop", "erase"} and has_ref:
+    elif words & delete_words and has_ref:
         extracted_data["intent"] = "delete_task"
         extracted_data["task_id"] = task_id
+        extracted_data["refers_back"] = refers_back
 
     # 6. SEARCH TASKS
     elif words & {"find", "search"}:
