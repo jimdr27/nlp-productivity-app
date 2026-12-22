@@ -1,15 +1,13 @@
 import sys
 import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-
-from dataclasses import asdict
-
 import pytest
 import database
+from dataclasses import asdict
 from services.task_service import (
     add_task, get_tasks, complete_task, delete_task, log_interaction,
     search_tasks, update_task, get_task, restore_task
 )
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 
 @pytest.fixture(autouse=True)
