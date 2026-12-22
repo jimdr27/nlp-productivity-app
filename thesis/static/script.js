@@ -130,7 +130,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     btn.addEventListener("click", sendMessage);
 
-    document.getElementById("clearChat").onclick = () => {
+        document.getElementById("clearChat").onclick = async () => {
+        try {
+            await fetch("/api/reset", { method: "POST" });
+        } catch (error) {
+            console.error("Could not reset context", error);
+        }
         document.getElementById("chatbox").innerHTML = "";
         addMessage("bot", "Chat cleared! How can I help you?");
     };

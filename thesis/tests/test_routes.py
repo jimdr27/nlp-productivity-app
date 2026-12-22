@@ -1,11 +1,11 @@
 import sys
 import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-
 import pytest
 import database
 from app import app
 from services.task_service import add_task, get_tasks
+from routes.task_routes import LAST_TASK_TTL, PENDING_TTL
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 
 @pytest.fixture
@@ -26,7 +26,6 @@ def last_task(client):
         return s.get("last_task")
 
 
-# --- basics ---
 
 def test_empty_message(client):
     assert "Please type something" in say(client, "")
@@ -60,7 +59,7 @@ def test_logging_records_intent(client):
     assert rows[0]["detected_intent"] == "show_tasks"
 
 
-# --- panel endpoint ---
+
 
 def test_tasks_endpoint_flags_overdue(client):
     add_task("Old", "2020-01-01 10:00")
@@ -71,7 +70,7 @@ def test_tasks_endpoint_flags_overdue(client):
     assert by_title["Future"]["overdue"] is False
 
 
-# --- overdue ---
+
 
 def test_show_overdue_lists_old_tasks(client):
     add_task("Old", "2020-01-01 10:00")
@@ -82,7 +81,7 @@ def test_show_overdue_empty(client):
     assert "Nothing is overdue" in say(client, "show overdue tasks")
 
 
-# --- pending actions (Phase 1) ---
+
 
 def test_complete_asks_then_fills_id(client):
     say(client, "add buy milk")
@@ -114,8 +113,8 @@ def test_new_command_interrupts_pending(client):
     say(client, "add buy milk")
     say(client, "add call mom")
     say(client, "complete task")
-    say(client, "delete task 2")   # a mutating command replaces the pending one
-    say(client, "1")               # no longer an answer to anything
+    say(client, "delete task 2")   
+    say(client, "1")               
     assert [t.title for t in get_tasks()] == ["Buy milk"]
 
 
@@ -147,7 +146,7 @@ def test_search_no_results(client):
     assert "No pending tasks match" in say(client, "find zebra")
 
 
-# --- complete / delete / edit errors ---
+
 
 def test_complete_nonexistent_task(client):
     assert "couldn't find" in say(client, "complete task 99")
@@ -168,7 +167,7 @@ def test_edit_changes_title(client):
     assert get_tasks()[0].title == "Buy vegetables"
 
 
-# --- undo ---
+
 
 def test_undo_with_empty_history(client):
     assert "nothing to undo" in say(client, "undo")
@@ -224,7 +223,7 @@ def test_undo_history_is_capped_at_ten(client):
     assert len(get_tasks()) == 2
 
 
-# --- conversational memory (Phase 2) ---
+
 
 def test_add_remembers_task(client):
     say(client, "add buy milk")
@@ -364,7 +363,7 @@ def test_it_works_after_undo(client):
     say(client, "undo")
     assert "Call mom" in say(client, "complete it")
 
-# --- interruptions (Phase 4) ---
+
 
 def test_side_question_keeps_pending_id(client):
     say(client, "add buy milk")
@@ -401,7 +400,7 @@ def test_side_question_does_not_count_as_failed_answer(client):
     say(client, "complete task")
     say(client, "show tasks")
     say(client, "show tasks")
-    say(client, "banana")           # only one real failed answer so far
+    say(client, "banana")           
     assert "completed" in say(client, "1")
 
 
@@ -443,3 +442,72 @@ def test_side_question_is_logged(client):
     with database.get_connection() as conn:
         intents = [r["detected_intent"] for r in conn.execute("SELECT detected_intent FROM logs")]
     assert "show_tasks_side_question" in intents
+
+
+
+
+def age(client, key, seconds):
+    """Make a stored context look `seconds` older."""
+    with client.session_transaction() as s:
+        s[key] = {**s[key], "at": s[key]["at"] - seconds}  
+
+
+
+
+def test_last_task_expires(client):
+    say(client, "add buy milk")
+    age(client, "last_task", LAST_TASK_TTL + 1)
+    assert "not sure which task" in say(client, "complete it")
+    assert len(get_tasks()) == 1
+    assert last_task(client) is None
+
+
+def test_fresh_last_task_still_works(client):
+    say(client, "add buy milk")
+    age(client, "last_task", LAST_TASK_TTL - 60)
+    assert "completed" in say(client, "complete it")
+
+
+def test_pending_expires(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    age(client, "pending", PENDING_TTL + 1)
+    assert "didn't quite understand" in say(client, "1")
+    assert len(get_tasks()) == 1
+
+
+def test_fresh_pending_still_works(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    age(client, "pending", PENDING_TTL - 60)
+    assert "completed" in say(client, "1")
+
+
+def test_side_question_restarts_pending_clock(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    age(client, "pending", PENDING_TTL - 30)
+    say(client, "show tasks")                  
+    age(client, "pending", PENDING_TTL - 30)   
+    assert "completed" in say(client, "1")
+
+
+def test_cancel_after_expiry_is_not_special(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    age(client, "pending", PENDING_TTL + 1)
+    assert "didn't quite understand" in say(client, "cancel")
+
+
+def test_reset_clears_context_but_keeps_undo(client):
+    say(client, "add buy milk")
+    say(client, "complete task")               
+    assert client.post("/api/reset").get_json() == {"ok": True}
+
+    with client.session_transaction() as s:
+        assert "pending" not in s
+    assert last_task(client) is None
+
+    say(client, "1")                           
+    assert len(get_tasks()) == 1
+    assert "Undid adding" in say(client, "undo")

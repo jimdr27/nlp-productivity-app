@@ -55,6 +55,31 @@ def snapshot(task_id):
 
 CANCEL_WORDS = {"cancel", "nevermind", "never mind", "stop"}
 
+LAST_TASK_TTL = 10 * 60   # seconds
+PENDING_TTL = 5 * 60
+
+
+def get_last_task():
+    last = session.get("last_task")
+    if last and time.time() - last.get("at", 0) > LAST_TASK_TTL:
+        session.pop("last_task", None)
+        return None
+    return last
+
+
+def get_pending():
+    pending = session.get("pending")
+    # a missing "at" (an old session cookie) counts as expired
+    if pending and time.time() - pending.get("at", 0) > PENDING_TTL:
+        session.pop("pending", None)
+        return None
+    return pending
+
+
+def touch_pending(pending):
+    pending["at"] = time.time()
+    session["pending"] = pending  # reassign so Flask saves the change
+
 NO_CONTEXT_MSG = (
     "I'm not sure which task you mean. "
     "Tell me its number, for example <b>complete task 2</b>."
@@ -117,7 +142,9 @@ def with_reminder(response, pending):
     return jsonify(payload)
 
 def set_pending(intent, slot, **data):
-    session["pending"] = {"intent": intent, "slot": slot, "data": data, "attempts": 0}
+    session["pending"] = {"intent": intent, "slot": slot, "data": data,
+                          "attempts": 0, "at": time.time()}
+
 
 
 def clear_pending():
@@ -188,7 +215,7 @@ def resolve_pending(pending, message):
     if slot == "task_id":
         task_id = extract_task_id(message)
         if task_id is None and refers_to_previous(message):
-            last = session.get("last_task")
+            last = get_last_task()
             task_id = last["id"] if last else None
         if task_id is not None:
             clear_pending()
@@ -204,7 +231,8 @@ def resolve_pending(pending, message):
         clear_pending()
         return jsonify({"response": "I'll drop that for now. What else can I help with?"})
 
-    session["pending"] = pending  # reassign so Flask saves the change
+    session["pending"] = pending
+    touch_pending(pending)
     return jsonify({"response": "I need a task number, for example <b>2</b>. (Say <b>cancel</b> to stop.)"})
 
 @task_bp.route("/tasks", methods=["GET"])
@@ -232,6 +260,12 @@ def test_nlp():
     parsed = parse_message(message)
     return jsonify({"original": message, "parsed": parsed})
 
+@task_bp.route("/reset", methods=["POST"])
+def reset_context():
+    clear_pending()
+    session.pop("last_task", None)
+    return jsonify({"ok": True})
+
 @task_bp.route("/chat", methods=["POST"])
 def chat():
     data = request.get_json()
@@ -240,14 +274,15 @@ def chat():
     if not message:
         return jsonify({"response": "Please type something!"})
 
+    pending = get_pending()
+
     # CANCEL: only meaningful while something is pending
-    if is_cancel(message) and session.get("pending"):
+    if is_cancel(message) and pending:
         clear_pending()
         log_interaction(message, "cancel_pending")
         return jsonify({"response": "Okay, cancelled. What else can I help with?"})
 
     # PENDING: the bot is waiting for a missing slot
-    pending = session.get("pending")
     if pending:
         check = parse_message(message)
         kind = classify_while_pending(pending, check, message)
@@ -257,6 +292,7 @@ def chat():
             return resolve_pending(pending, message)
 
         if kind == "side":
+            touch_pending(pending)
             log_interaction(message, f"{check['intent']}_side_question")
             return with_reminder(dispatch(check, message), pending)
 
@@ -267,7 +303,7 @@ def chat():
 
     # Phase 3: fill a missing task ID from conversational memory
     if parsed["refers_back"] and parsed["task_id"] is None:
-        last = session.get("last_task")
+        last = get_last_task()
         if not last:
             return jsonify({"response": NO_CONTEXT_MSG})
         parsed["task_id"] = last["id"]
