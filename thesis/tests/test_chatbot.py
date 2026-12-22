@@ -3,7 +3,7 @@ import os
 import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from chatbot.chatbot_engine import parse_message
+from chatbot.chatbot_engine import parse_message,is_pure_command
 
 
 @pytest.mark.parametrize("message, expected", [
@@ -54,6 +54,14 @@ from chatbot.chatbot_engine import parse_message
     ("I need to finish that report", "add_task"),
     ("remind me to call him about it", "add_task"),
     ("cancel that", "unknown_hint"),
+    ("show tasks", True),
+    ("how many tasks do I have", True),
+    ("undo", True),
+    ("complete task 2", True),
+    ("find my keys", False),
+    ("call mom today", False),
+    ("show my dad the photos", False),
+    ("undo the changes", False),
 ])
 def test_intent_collisions(message, expected):
     assert parse_message(message)["intent"] == expected
@@ -215,3 +223,6 @@ def test_time_after_to_is_not_a_task_id():
     assert result["task_id"] is None
     assert result["refers_back"] is True
     assert result["due_date"] is not None
+
+def test_is_pure_command(text, expected):
+    assert is_pure_command(text) is expected

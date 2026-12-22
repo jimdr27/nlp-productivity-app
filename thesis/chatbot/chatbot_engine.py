@@ -24,6 +24,21 @@ REF_PATTERN = re.compile(
     r"\b(it|that|this one|(?:previous|last|latest)\s+(?:task|one))\b"
 )
 
+COMMAND_VOCAB = {
+    "show", "list", "display", "see", "view", "what", "what's", "whats",
+    "do", "i", "have", "my", "the", "all", "any", "a", "an", "me", "please",
+    "is", "are", "there", "of", "number",
+    "task", "tasks", "pending", "today", "overdue", "how", "many", "count",
+    "total", "help", "hi", "hello", "hey", "undo",
+    "complete", "finish", "done", "mark", "close", "delete", "remove",
+    "drop", "erase", "it", "that", "this", "one", "last", "previous", "latest",
+}
+
+
+def is_pure_command(text):
+    """True if every word is command vocabulary, so it can't be a task title."""
+    words = re.findall(r"[a-z0-9']+", text.lower())
+    return bool(words) and all(w in COMMAND_VOCAB or w.isdecimal() for w in words)
 
 def refers_to_previous(text):
     return bool(REF_PATTERN.search(text.lower()))

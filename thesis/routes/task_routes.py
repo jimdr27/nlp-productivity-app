@@ -5,7 +5,9 @@ from services.task_service import (
     add_task, get_tasks, complete_task, delete_task, log_interaction,
     search_tasks, update_task, get_task, restore_task
 )
-from chatbot.chatbot_engine import parse_message, extract_task_id, refers_to_previous
+from chatbot.chatbot_engine import (
+    parse_message, extract_task_id, refers_to_previous, is_pure_command
+)
 import time
 
 
@@ -58,6 +60,9 @@ NO_CONTEXT_MSG = (
     "Tell me its number, for example <b>complete task 2</b>."
 )
 
+READ_ONLY = {"show_tasks", "tasks_today", "show_overdue", "count_tasks", "help", "greeting"}
+FREE_TEXT_SLOTS = {"title", "keyword"}
+TARGETED = {"complete_task", "delete_task", "edit_task"}
 
 def is_cancel(message):
     text = message.strip().lower().rstrip(".!")
@@ -69,6 +74,47 @@ def is_cancel(message):
 
 MAX_ATTEMPTS = 2
 
+
+def classify_while_pending(pending, check, message):
+    """What does this message mean while the bot waits for a missing slot?
+
+    Returns "answer" (fills the slot), "side" (read-only question: answer it,
+    keep waiting) or "command" (a new command: drop the pending action).
+    """
+    intent, slot = check["intent"], pending["slot"]
+
+    if intent in ("unknown", "unknown_hint"):
+        return "answer"
+
+    # Free-text slots: only a clear command counts as one
+    if slot in FREE_TEXT_SLOTS and intent != "add_task":
+        targeted = intent in TARGETED and (
+            check["task_id"] is not None or check["refers_back"]
+        )
+        new_search = slot == "keyword" and intent == "search_tasks" and check["task_title"]
+        if not (targeted or new_search or is_pure_command(message)):
+            return "answer"
+
+    if intent == "search_tasks":
+        return "side" if (check["task_title"] and slot == "task_id") else "command"
+
+    return "side" if intent in READ_ONLY else "command"
+
+
+def reminder_for(pending):
+    slot = pending["slot"]
+    if slot == "title":
+        return "Still waiting: what should I add? (or say <b>cancel</b>)"
+    if slot == "task_id":
+        verb = "complete" if pending["intent"] == "complete_task" else "delete"
+        return f"Still need a task number to {verb}. (or say <b>cancel</b>)"
+    return "Still waiting for a search keyword. (or say <b>cancel</b>)"
+
+
+def with_reminder(response, pending):
+    payload = response.get_json()
+    payload["response"] += "<br><br>" + reminder_for(pending)
+    return jsonify(payload)
 
 def set_pending(intent, slot, **data):
     session["pending"] = {"intent": intent, "slot": slot, "data": data, "attempts": 0}
@@ -194,24 +240,30 @@ def chat():
     if not message:
         return jsonify({"response": "Please type something!"})
 
-    
+    # CANCEL: only meaningful while something is pending
     if is_cancel(message) and session.get("pending"):
+        clear_pending()
         log_interaction(message, "cancel_pending")
         return jsonify({"response": "Okay, cancelled. What else can I help with?"})
-        
-    
-    
+
+    # PENDING: the bot is waiting for a missing slot
     pending = session.get("pending")
     if pending:
         check = parse_message(message)
-        if check["intent"] in ("unknown", "unknown_hint"):
+        kind = classify_while_pending(pending, check, message)
+
+        if kind == "answer":
             log_interaction(message, f"{pending['intent']}_slot_fill")
             return resolve_pending(pending, message)
-        clear_pending()  # a recognised command interrupts the pending action
+
+        if kind == "side":
+            log_interaction(message, f"{check['intent']}_side_question")
+            return with_reminder(dispatch(check, message), pending)
+
+        clear_pending()  # a new command replaces the unfinished one
 
     parsed = parse_message(message)
-    intent = parsed["intent"]
-    log_interaction(message, intent)
+    log_interaction(message, parsed["intent"])
 
     # Phase 3: fill a missing task ID from conversational memory
     if parsed["refers_back"] and parsed["task_id"] is None:
@@ -219,6 +271,13 @@ def chat():
         if not last:
             return jsonify({"response": NO_CONTEXT_MSG})
         parsed["task_id"] = last["id"]
+
+    return dispatch(parsed, message)
+
+
+def dispatch(parsed, message):
+    """Run one parsed command and return its response."""
+    intent = parsed["intent"]
 
     # ADD TASK
     if intent == "add_task":

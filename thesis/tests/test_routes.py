@@ -112,10 +112,11 @@ def test_cancel_without_pending_is_not_special(client):
 
 def test_new_command_interrupts_pending(client):
     say(client, "add buy milk")
+    say(client, "add call mom")
     say(client, "complete task")
-    assert "Here are your tasks" in say(client, "show tasks")
-    say(client, "1")
-    assert len(get_tasks()) == 1
+    say(client, "delete task 2")   # a mutating command replaces the pending one
+    say(client, "1")               # no longer an answer to anything
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
 
 
 def test_gives_up_after_two_bad_answers(client):
@@ -362,3 +363,83 @@ def test_it_works_after_undo(client):
     say(client, "delete task 2")
     say(client, "undo")
     assert "Call mom" in say(client, "complete it")
+
+# --- interruptions (Phase 4) ---
+
+def test_side_question_keeps_pending_id(client):
+    say(client, "add buy milk")
+    say(client, "add call mom")
+    say(client, "complete task")
+    reply = say(client, "show tasks")
+    assert "Here are your tasks" in reply
+    assert "Still need a task number" in reply
+    assert "completed" in say(client, "2")
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
+
+
+def test_search_during_pending_id_then_answer_with_reference(client):
+    say(client, "add buy milk")
+    say(client, "add call mom")
+    say(client, "complete task")
+    reply = say(client, "find mom")
+    assert "Call mom" in reply and "Still need a task number" in reply
+    assert "completed" in say(client, "that one")
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
+
+
+def test_side_question_during_add_keeps_pending(client):
+    say(client, "add buy milk")
+    say(client, "add")
+    reply = say(client, "how many tasks do I have")
+    assert "<b>1</b>" in reply and "Still waiting" in reply
+    say(client, "call mom")
+    assert "Call mom" in [t.title for t in get_tasks()]
+
+
+def test_side_question_does_not_count_as_failed_answer(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    say(client, "show tasks")
+    say(client, "show tasks")
+    say(client, "banana")           # only one real failed answer so far
+    assert "completed" in say(client, "1")
+
+
+def test_title_containing_command_word_is_a_title(client):
+    say(client, "add")
+    assert "I added 'Find my keys'" in say(client, "find my keys")
+
+
+def test_title_containing_date_word_is_a_title(client):
+    say(client, "add")
+    assert "I added 'Call mom today'" in say(client, "call mom today")
+
+
+def test_add_replaces_pending_add(client):
+    say(client, "add")
+    say(client, "add buy milk")
+    assert [t.title for t in get_tasks()] == ["Buy milk"]
+    assert "Still waiting" not in say(client, "show tasks")
+
+
+def test_undo_interrupts_pending_add(client):
+    say(client, "add buy milk")
+    say(client, "add")
+    assert "Undid adding" in say(client, "undo")
+    assert get_tasks() == []
+
+
+def test_new_search_replaces_pending_keyword(client):
+    say(client, "add book dentist")
+    say(client, "find")
+    assert "Book dentist" in say(client, "find dentist")
+    assert "Still waiting" not in say(client, "show tasks")
+
+
+def test_side_question_is_logged(client):
+    say(client, "add buy milk")
+    say(client, "complete task")
+    say(client, "show tasks")
+    with database.get_connection() as conn:
+        intents = [r["detected_intent"] for r in conn.execute("SELECT detected_intent FROM logs")]
+    assert "show_tasks_side_question" in intents
