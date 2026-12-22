@@ -1,7 +1,7 @@
 import spacy
 import dateparser
-from datetime import datetime
 import re
+from datetime import datetime
 
 nlp = None
 
@@ -131,45 +131,45 @@ def parse_message(user_input):
     )
     has_ref = task_id is not None or "task" in words or refers_back
 
-    # "cancel that" is a way to abort, not a way to delete
+    
     delete_words = DELETE_WORDS - {"cancel"} if refers_back else DELETE_WORDS
 
-    # 1. COUNT TASKS
+    
     if words & {"many", "count", "total"} and "task" in words:
         extracted_data["intent"] = "count_tasks"
 
-    # 2. HELP
+    
     elif words & {"help", "how", "command", "instruction", "guide"}:
         extracted_data["intent"] = "help"
 
-    # 3. STRONG ADD
+    
     elif words & STRONG_ADD:
         _fill_add_task(doc, extracted_data)
 
-    # 3a. UNDO
+    
     elif "undo" in words:
         extracted_data["intent"] = "undo"
 
-    # 3b. EDIT TASK (an ID plus the word "task", or a reference like "it")
+    
     elif words & EDIT_WORDS and (
         (task_id is not None and "task" in words) or refers_back
     ):
         _fill_edit_task(user_input, words, extracted_data, task_id)
         extracted_data["refers_back"] = refers_back
 
-    # 4. COMPLETE TASK
+    
     elif words & COMPLETE_WORDS and has_ref:
         extracted_data["intent"] = "complete_task"
         extracted_data["task_id"] = task_id
         extracted_data["refers_back"] = refers_back
 
-    # 5. DELETE TASK
+    
     elif words & delete_words and has_ref:
         extracted_data["intent"] = "delete_task"
         extracted_data["task_id"] = task_id
         extracted_data["refers_back"] = refers_back
 
-    # 6. SEARCH TASKS
+    
     elif words & {"find", "search"}:
         extracted_data["intent"] = "search_tasks"
 
@@ -185,33 +185,33 @@ def parse_message(user_input):
         if query_words:
             extracted_data["task_title"] = " ".join(query_words)
 
-    # 7. OVERDUE TASKS 
+     
     elif "overdue" in words:
         extracted_data["intent"] = "show_overdue"
 
-    # 8. TASKS TODAY
+    
     elif "today" in words:
         extracted_data["intent"] = "tasks_today"
 
-    # 9. SHOW TASKS
+    
     elif (
         words & {"show", "list", "display", "see", "view"}
         or ("what" in words and "task" in words)
     ):
         extracted_data["intent"] = "show_tasks"
 
-    # 10. WEAK ADD
+    
     elif words & WEAK_ADD:
         _fill_add_task(doc, extracted_data)
 
-    # 11. GREETING
+    
     elif words & {
         "hi", "hello", "hey", "morning", "afternoon",
         "evening", "sup", "howdy"
     }:
         extracted_data["intent"] = "greeting"
 
-    # FALLBACK HINT
+    
     if extracted_data["intent"] == "unknown" and len(doc) >= 2:
         extracted_data["intent"] = "unknown_hint"
 

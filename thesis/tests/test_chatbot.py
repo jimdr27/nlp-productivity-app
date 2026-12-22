@@ -7,7 +7,7 @@ from chatbot.chatbot_engine import parse_message,is_pure_command
 
 
 @pytest.mark.parametrize("message, expected", [
-    # specific intents must not be swallowed by broader ones
+    
     ("how many tasks do I have", "count_tasks"),
     ("complete task number 3", "complete_task"),
     ("how do I add a task", "help"),
@@ -18,30 +18,30 @@ from chatbot.chatbot_engine import parse_message,is_pure_command
     ("task 2 is done", "complete_task"),
     ("hey show tasks", "show_tasks"),
     ("find dentist", "search_tasks"),
-    # add verbs must win over the verbs inside the title
+    
     ("remind me to find my keys", "add_task"),
     ("add delete old files", "add_task"),
     ("remind me to finish the report", "add_task"),
     ("remind me to undo the changes", "add_task"),
-    # weak verbs only apply when nothing else matches
+    
     ("I need to call the doctor", "add_task"),
     ("I need to finish the report", "add_task"),
     ("I want to see my tasks", "show_tasks"),
     ("I need to change the oil", "add_task"),
-    # edit: needs an ID and the word "task", and beats complete
+    
     ("rename task 2 to buy vegetables", "edit_task"),
     ("rename task 2 to finish report", "edit_task"),
     ("reschedule task 3 to tomorrow", "edit_task"),
-    # undo
+    
     ("undo", "undo"),
     ("undo delete task 2", "undo"),
     ("how do I undo", "help"),
-    # deliberately not matched
+    
     ("get milk", "unknown_hint"),
     ("I have a dentist appointment tomorrow", "unknown_hint"),
     ("move my meeting to 3pm", "unknown_hint"),
     ("change the report to 5 pages", "unknown_hint"),
-    # references to the previous task
+    
     ("complete it", "complete_task"),
     ("delete that", "delete_task"),
     ("mark it as done", "complete_task"),
@@ -50,7 +50,7 @@ from chatbot.chatbot_engine import parse_message,is_pure_command
     ("rename it to buy bread", "edit_task"),
     ("reschedule that to friday", "edit_task"),
     ("reschedule it to tomorrow at 3pm", "edit_task"),
-    # references must not hijack other intents
+   
     ("I need to finish that report", "add_task"),
     ("remind me to call him about it", "add_task"),
     ("cancel that", "unknown_hint"),
@@ -100,7 +100,7 @@ def test_title_is_clean():
     assert parse_message("I need to call the doctor")["task_title"] == "Call the doctor"
 
 
-# --- show / help / greeting ---
+
 
 def test_list_tasks():
     assert parse_message("list tasks")["intent"] == "show_tasks"
@@ -114,7 +114,7 @@ def test_greeting_intent():
     assert parse_message("hello there")["intent"] == "greeting"
 
 
-# --- complete / delete ---
+
 
 def test_complete_task():
     result = parse_message("complete task 3")
@@ -156,7 +156,7 @@ def test_number_word_does_not_crash():
     assert result["task_id"] is None
 
 
-# --- search ---
+
 
 def test_search_extracts_keyword():
     result = parse_message("find dentist")
@@ -170,7 +170,6 @@ def test_search_without_keyword():
     assert result["task_title"] is None
 
 
-# --- edit ---
 
 def test_edit_extracts_title():
     result = parse_message("rename task 2 to buy vegetables")
@@ -193,7 +192,6 @@ def test_edit_without_new_value():
     assert result["due_date"] is None
 
 
-# --- unknown ---
 
 def test_unknown_single_word():
     assert parse_message("asdf")["intent"] == "unknown"

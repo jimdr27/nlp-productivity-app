@@ -1,3 +1,4 @@
+import time
 from flask import Blueprint, request, jsonify, session
 from datetime import datetime
 from dataclasses import asdict
@@ -8,7 +9,7 @@ from services.task_service import (
 from chatbot.chatbot_engine import (
     parse_message, extract_task_id, refers_to_previous, is_pure_command
 )
-import time
+
 
 
 
@@ -42,7 +43,7 @@ def remember_if_single(tasks):
     if len(tasks) == 1:
         remember_task(tasks[0].id, tasks[0].title)
     elif len(tasks) > 1:
-        session.pop("last_task", None)  # "it" would be ambiguous
+        session.pop("last_task", None)  
 
 def push_undo(entry):
     stack = session.get("undo_stack", [])
@@ -55,7 +56,7 @@ def snapshot(task_id):
 
 CANCEL_WORDS = {"cancel", "nevermind", "never mind", "stop"}
 
-LAST_TASK_TTL = 10 * 60   # seconds
+LAST_TASK_TTL = 10 * 60   
 PENDING_TTL = 5 * 60
 
 
@@ -69,7 +70,7 @@ def get_last_task():
 
 def get_pending():
     pending = session.get("pending")
-    # a missing "at" (an old session cookie) counts as expired
+   
     if pending and time.time() - pending.get("at", 0) > PENDING_TTL:
         session.pop("pending", None)
         return None
@@ -78,7 +79,7 @@ def get_pending():
 
 def touch_pending(pending):
     pending["at"] = time.time()
-    session["pending"] = pending  # reassign so Flask saves the change
+    session["pending"] = pending 
 
 NO_CONTEXT_MSG = (
     "I'm not sure which task you mean. "
@@ -94,7 +95,7 @@ def is_cancel(message):
     if text in CANCEL_WORDS:
         return True
     first = text.split()[0] if text else ""
-    # "cancel that", "never mind it"; but not "cancel task 3"
+    
     return first in {"cancel", "nevermind", "stop"} and refers_to_previous(text)
 
 MAX_ATTEMPTS = 2
@@ -111,7 +112,7 @@ def classify_while_pending(pending, check, message):
     if intent in ("unknown", "unknown_hint"):
         return "answer"
 
-    # Free-text slots: only a clear command counts as one
+    
     if slot in FREE_TEXT_SLOTS and intent != "add_task":
         targeted = intent in TARGETED and (
             check["task_id"] is not None or check["refers_back"]
@@ -225,7 +226,7 @@ def resolve_pending(pending, message):
         clear_pending()
         return do_search(message.strip().lower())
 
-    # slot not filled: re-prompt, but give up after MAX_ATTEMPTS
+    
     pending["attempts"] += 1
     if pending["attempts"] >= MAX_ATTEMPTS:
         clear_pending()
@@ -276,13 +277,13 @@ def chat():
 
     pending = get_pending()
 
-    # CANCEL: only meaningful while something is pending
+    
     if is_cancel(message) and pending:
         clear_pending()
         log_interaction(message, "cancel_pending")
         return jsonify({"response": "Okay, cancelled. What else can I help with?"})
 
-    # PENDING: the bot is waiting for a missing slot
+    
     if pending:
         check = parse_message(message)
         kind = classify_while_pending(pending, check, message)
@@ -296,12 +297,12 @@ def chat():
             log_interaction(message, f"{check['intent']}_side_question")
             return with_reminder(dispatch(check, message), pending)
 
-        clear_pending()  # a new command replaces the unfinished one
+        clear_pending()  
 
     parsed = parse_message(message)
     log_interaction(message, parsed["intent"])
 
-    # Phase 3: fill a missing task ID from conversational memory
+    
     if parsed["refers_back"] and parsed["task_id"] is None:
         last = get_last_task()
         if not last:
@@ -315,13 +316,13 @@ def dispatch(parsed, message):
     """Run one parsed command and return its response."""
     intent = parsed["intent"]
 
-    # ADD TASK
+    
     if intent == "add_task":
         title = parsed["task_title"]
         due = parsed["due_date"]
 
         if not title:
-            set_pending("add_task", "title", due=due)  # keeps the date if one was given
+            set_pending("add_task", "title", due=due) 
             return jsonify({"response": "What should I add?"})
 
         new_id = add_task(title, due)
@@ -338,7 +339,7 @@ def dispatch(parsed, message):
             "response": f"Got it! I added '{title}'.{date_msg}"
         })
     
-    #  COMPLETE TASK
+    
     elif intent == "complete_task":
         task_id = parsed["task_id"]
         if task_id is None:
@@ -346,13 +347,13 @@ def dispatch(parsed, message):
             return jsonify({"response": "Which task ID would you like to complete? (e.g., <b>2</b>)"})
         return do_complete(task_id)
 
-    #  GREETING
+    
     elif intent == "greeting":
         return jsonify({
             "response": "Hello! I'm your task assistant. You can try:<br>• add buy groceries<br>• show tasks<br>• complete task 1<br>• delete task 2<br>• show tasks today"
         })
 
-    #  DELETE TASK
+    
     elif intent == "delete_task":
         task_id = parsed["task_id"]
         if task_id is None:
@@ -362,7 +363,7 @@ def dispatch(parsed, message):
 
     
 
-    #  TASKS DUE TODAY
+   
     elif intent == "tasks_today":
         today = datetime.now().strftime("%Y-%m-%d")
 
@@ -380,7 +381,7 @@ def dispatch(parsed, message):
         })
 
     
-    # SHOW TASKS
+    
     elif intent == "show_tasks":
         tasks = get_tasks()
 
@@ -440,7 +441,7 @@ def dispatch(parsed, message):
         else:
             return jsonify({"response": f"You have <b>{count}</b> pending tasks."})
 
-    # SEARCH TASKS
+    
     elif intent == "search_tasks":
         query = parsed["task_title"]
         if not query:
@@ -448,7 +449,7 @@ def dispatch(parsed, message):
             return jsonify({"response": "What would you like me to search for?"})
         return do_search(query)
 
-    # OVERDUE TASKS
+    
     elif intent == "show_overdue":
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         overdue = [t for t in get_tasks() if t.due_date and t.due_date < now]
@@ -471,7 +472,7 @@ def dispatch(parsed, message):
             )
         })
 
-    # EDIT TASK
+    
     elif intent == "edit_task":
         task_id = parsed["task_id"]
         title = parsed["task_title"]
@@ -503,7 +504,7 @@ def dispatch(parsed, message):
         return jsonify({"response": f"I couldn't find a pending task with ID {task_id}."})
 
     
-    # UNDO
+    
     elif intent == "undo":
         stack = session.get("undo_stack", [])
 
@@ -523,7 +524,7 @@ def dispatch(parsed, message):
 
         return jsonify({"response": f"Undid {entry['label']}."})
     
-    # DEFAULT FALLBACK
+    
     return jsonify({
         "response": (
             "I didn't quite understand that.<br><br>"

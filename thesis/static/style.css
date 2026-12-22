@@ -358,7 +358,7 @@ button:disabled {
 #chatbox::-webkit-scrollbar-track { background: transparent; }
 #chatbox::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 
-/* --- MOBILE RESPONSIVENESS --- */
+
 @media (max-width: 768px) {
     #app {
         height: auto;

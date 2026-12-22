@@ -20,7 +20,7 @@ def use_test_db(tmp_path, monkeypatch):
     database.init_db()
 
 
-# --- add / get ---
+
 
 def test_add_and_get_task():
     add_task("Buy milk")
@@ -48,7 +48,7 @@ def test_multiple_tasks_ordered():
     assert tasks[0].title == "Second task"  # ORDER BY id DESC
 
 
-# --- complete ---
+
 
 def test_complete_task():
     add_task("Read book")
@@ -68,7 +68,7 @@ def test_complete_twice_fails_second_time():
     assert complete_task(task_id) is False
 
 
-# --- delete ---
+
 
 def test_delete_task():
     add_task("Go running")
@@ -88,7 +88,7 @@ def test_delete_completed_task_fails():
     assert delete_task(task_id) is False
 
 
-# --- search ---
+
 
 def test_search_tasks():
     add_task("Book dentist appointment")
@@ -114,7 +114,7 @@ def test_search_ignores_completed_tasks():
     assert search_tasks("dentist") == []
 
 
-# --- update ---
+
 
 def test_update_title():
     add_task("Old title")
@@ -148,7 +148,7 @@ def test_update_completed_task_fails():
     assert update_task(task_id, title="Changed") is False
 
 
-# --- get_task ---
+
 
 def test_get_task_returns_task():
     add_task("Find me")
@@ -169,7 +169,7 @@ def test_get_task_missing():
     assert get_task(9999) is None
 
 
-# --- restore (used by undo) ---
+
 
 def test_restore_deleted_task():
     add_task("Keep me", due_date="2026-12-01 10:00")
@@ -208,7 +208,7 @@ def test_restore_reverts_edit():
     assert get_tasks()[0].title == "Old title"
 
 
-# --- logging ---
+
 
 def test_log_interaction_is_saved():
     log_interaction("show tasks", "show_tasks")
