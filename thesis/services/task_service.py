@@ -40,21 +40,44 @@ def delete_task(task_id: int) -> bool:
         )
         return cursor.rowcount > 0
     
-def log_interaction(user_input: str, detected_intent: str) -> None:
+def log_interaction(
+    user_input: str,
+    detected_intent: str,
+    input_method: str = "chat",
+    outcome: Optional[str] = None
+) -> None:
+
     with get_connection() as conn:
-        conn.execute(
-            "INSERT INTO logs (user_input, detected_intent) VALUES (?, ?)",
-            (user_input, detected_intent)
-        )
+        conn.execute("""
+            INSERT INTO logs (
+                user_input,
+                detected_intent,
+                input_method,
+                outcome
+            )
+            VALUES (?, ?, ?, ?)
+        """, (
+            user_input,
+            detected_intent,
+            input_method,
+            outcome
+        ))
 
 def search_tasks(query: str) -> List[Task]:
+    escaped = (
+        query.replace("!", "!!")
+             .replace("%", "!%")
+             .replace("_", "!_")
+    )
+
     with get_connection() as conn:
         rows = conn.execute("""
             SELECT id, title, due_date, status
             FROM tasks
-            WHERE status = 'pending' AND title LIKE ?
+            WHERE status = 'pending'
+            AND title LIKE ? ESCAPE '!'
             ORDER BY id DESC
-        """, (f"%{query}%",)).fetchall()
+        """, (f"%{escaped}%",)).fetchall()
 
         return [Task(**dict(row)) for row in rows]
 
