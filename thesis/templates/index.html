@@ -4,49 +4,55 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Task Assistant</title>
-    <link rel="stylesheet" href="/static/style.css">
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
     <div id="app">
-
-        <div id="header">
-            <div class="header-title">
-                <span id="status-dot"></span>
-                <h1>Task Assistant</h1>
+        <header id="header">
+            <div class="header-info">
+                <div class="header-title">
+                    <h1>Task Assistant</h1>
+                    <div id="connection-status" class="connection-status" data-state="checking" role="status">
+                        <span id="status-dot" aria-hidden="true"></span>
+                        <span id="status-text">Connecting…</span>
+                    </div>
+                </div>
+                <p id="subtitle">Your natural language productivity companion</p>
             </div>
-            <p id="subtitle">Your natural language productivity companion</p>
-            <button id="clearChat" class="clear-btn">Clear</button>
-        </div>
+            <button type="button" id="clearChat" class="clear-btn">Clear chat</button>
+        </header>
 
-        <div id="main">
-
-            <div id="chat-section">
+        <main id="main">
+            <section id="chat-section" aria-label="Task assistant">
                 <div id="chatbox" role="log" aria-live="polite" aria-label="Chat messages"></div>
-                <div id="input-area">
-                    <input
-                        type="text"
-                        id="userInput"
-                        placeholder="Type a message..."
-                        autocomplete="off"
-                    >
-                    <button id="sendBtn">Send</button>
-                </div>
-            </div>
 
-            <div id="task-panel">
+                <form id="input-area">
+                    <label class="sr-only" for="userInput">Message</label>
+                    <input type="text" id="userInput" placeholder="Type a message..."
+                           autocomplete="off" maxlength="500" required>
+                    <button type="submit" id="sendBtn">Send</button>
+                </form>
+            </section>
+
+            <aside id="task-panel" aria-labelledby="task-panel-title">
                 <div id="task-panel-header">
-                    <span>Pending Tasks</span>
-                    <span id="task-count">0</span>
+                    <div class="panel-heading">
+                        <h2 id="task-panel-title">Pending Tasks</h2>
+                        <span id="task-count" aria-live="polite" aria-label="Pending task count">—</span>
+                    </div>
+                    <button type="button" id="refreshTasks" class="refresh-btn" aria-label="Refresh tasks">Refresh</button>
                 </div>
-                <div id="task-list">
-                    <p class="empty-msg">No pending tasks</p>
+                <p id="task-error" role="status" hidden></p>
+                <div id="task-list" aria-busy="true">
+                    <p class="empty-msg">Loading tasks…</p>
                 </div>
-            </div>
-
-        </div>
+            </aside>
+        </main>
     </div>
 
-    <script src="/static/script.js"></script>
+    <script src="{{ url_for('static', filename='script.js') }}" defer></script>
 </body>
 </html>

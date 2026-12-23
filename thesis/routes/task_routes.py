@@ -1,9 +1,10 @@
 import re
+import sqlite3
 import time
 from dataclasses import asdict
 from datetime import datetime
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, current_app, jsonify, request, session
 
 from services.task_service import (
     add_task, get_tasks, complete_task, delete_task, log_interaction,
@@ -256,29 +257,37 @@ def reminder_for(pending):
     return reminder + " (or say <b>cancel</b>)"
 
 
-def prepend_message(response, notice):
-    payload = response.get_json()
-    payload["response"] = notice + "<br><br>" + payload["response"]
-    return jsonify(payload), response.status_code
+def reply(outcome, payload, status=200):
+    """Build a chat response with an explicit, machine-readable outcome."""
+    response = jsonify({**payload, "outcome": outcome})
+    response.status_code = status
+    return response
+
+
+def replace_payload(response, payload):
+    """Preserve HTTP status when adding contextual information."""
+    updated = jsonify(payload)
+    updated.status_code = response.status_code
+    return updated
 
 
 def with_reminder(response, pending):
     payload = response.get_json()
     payload["response"] += "<br><br>" + reminder_for(pending)
-    return jsonify(payload), response.status_code
+    return replace_payload(response, payload)
 
 
-def retry_pending(pending, message):
+def retry_pending(pending, message, outcome="invalid_input"):
     pending["attempts"] += 1
 
     if pending["attempts"] >= MAX_ATTEMPTS:
         clear_pending()
-        return jsonify({
+        return reply(outcome, {
             "response": "I'll drop that for now. What else can I help with?"
         })
 
     touch_pending(pending)
-    return jsonify({
+    return reply(outcome, {
         "response": message + " (Say <b>cancel</b> to stop.)"
     })
 
@@ -304,7 +313,7 @@ def snapshot(task_id):
 def do_add(title, due=None):
     if not title or not title.strip():
         set_pending("add_task", "title", due=due)
-        return jsonify({"response": "What should I add?"})
+        return reply("slot_prompt", {"response": "What should I add?"})
 
     new_id = add_task(title, due)
 
@@ -317,7 +326,7 @@ def do_add(title, due=None):
     clear_pending()
 
     date_msg = f" Due: {format_due_date(due)}." if due else ""
-    return jsonify({
+    return reply("success", {
         "response": f"Got it! I added '{title}'.{date_msg}"
     })
 
@@ -326,7 +335,7 @@ def do_complete(task_id):
     snap = snapshot(task_id)
 
     if not snap or snap["status"] != "pending" or not complete_task(task_id):
-        return jsonify({
+        return reply("not_found", {
             "response": f"I couldn't find a pending task with ID {task_id}."
         })
 
@@ -336,7 +345,7 @@ def do_complete(task_id):
         "label": f"completing '{snap['title']}'",
     })
     forget_task(task_id)
-    return jsonify({
+    return reply("success", {
         "response": f"Task {task_id} ('{snap['title']}') completed!"
     })
 
@@ -345,7 +354,7 @@ def do_delete(task_id):
     snap = snapshot(task_id)
 
     if not snap or snap["status"] != "pending" or not delete_task(task_id):
-        return jsonify({
+        return reply("not_found", {
             "response": f"I couldn't find a pending task with ID {task_id}."
         })
 
@@ -355,7 +364,7 @@ def do_delete(task_id):
         "label": f"deleting '{snap['title']}'",
     })
     forget_task(task_id)
-    return jsonify({
+    return reply("success", {
         "response": f"Task {task_id} ('{snap['title']}') deleted."
     })
 
@@ -367,31 +376,31 @@ def handle_edit(task_id=None, title=None, due=None, edit_field=None):
             "edit_task", "task_id",
             title=title, due=due, edit_field=edit_field,
         )
-        return jsonify({
+        return reply("slot_prompt", {
             "response": "Which task ID would you like to edit?"
         })
 
     snap = snapshot(task_id)
 
     if not snap or snap["status"] != "pending":
-        return jsonify({
+        return reply("not_found", {
             "response": f"I couldn't find a pending task with ID {task_id}."
         })
 
     if title is None and due is None:
         if edit_field == "due_date":
             set_pending("edit_task", "new_due_date", task_id=task_id)
-            return jsonify({
+            return reply("slot_prompt", {
                 "response": f"What should the new deadline of task {task_id} be?"
             })
 
         set_pending("edit_task", "new_title", task_id=task_id)
-        return jsonify({
+        return reply("slot_prompt", {
             "response": f"What should the new title of task {task_id} be?"
         })
 
     if not update_task(task_id, title=title, due_date=due):
-        return jsonify({
+        return reply("no_change", {
             "response": f"I couldn't update task {task_id}."
         })
 
@@ -409,7 +418,7 @@ def handle_edit(task_id=None, title=None, due=None, edit_field=None):
     remember_task(task_id, title if title is not None else snap["title"])
     clear_pending()
 
-    return jsonify({
+    return reply("success", {
         "response": f"Task {task_id} updated: {', '.join(changes)}."
     })
 
@@ -431,9 +440,9 @@ def do_search(query):
     remember_if_single(results)
 
     if not results:
-        return jsonify({"response": f"No pending tasks match '{query}'."})
+        return reply("success", {"response": f"No pending tasks match '{query}'."})
 
-    return jsonify({
+    return reply("success", {
         "response": (
             f"Found {len(results)} task(s) matching '{query}':<br>"
             + task_lines(results)
@@ -445,7 +454,7 @@ def do_undo():
     stack = session.get("undo_stack", [])
 
     if not stack:
-        return jsonify({"response": "There's nothing to undo."})
+        return reply("no_change", {"response": "There's nothing to undo."})
 
     entry = stack[-1]
 
@@ -454,7 +463,7 @@ def do_undo():
             # Discard an undo entry that can no longer be applied.
             stack.pop()
             session["undo_stack"] = stack
-            return jsonify({
+            return reply("no_change", {
                 "response": (
                     "That task no longer exists or is not pending, "
                     "so this change cannot be undone."
@@ -472,12 +481,12 @@ def do_undo():
     else:
         stack.pop()
         session["undo_stack"] = stack
-        return jsonify({"response": "That undo operation is not supported."})
+        return reply("error", {"response": "That undo operation is not supported."})
 
     # Remove the entry only after a successful operation.
     stack.pop()
     session["undo_stack"] = stack
-    return jsonify({"response": f"Undid {entry['label']}."})
+    return reply("success", {"response": f"Undid {entry['label']}."})
 
 
 ID_ACTIONS = {
@@ -507,7 +516,7 @@ def resolve_pending(pending, message):
                 pending["data"]["due"] = extracted_due
                 pending["attempts"] = 0
                 touch_pending(pending)
-                return jsonify({
+                return reply("slot_prompt", {
                     "response": (
                         f"Due date set to {format_due_date(due)}. "
                         "What should I add?"
@@ -533,6 +542,7 @@ def resolve_pending(pending, message):
                 pending,
                 f"I couldn't find a pending task with ID {task_id}. "
                 "Please provide another task number.",
+                outcome="not_found",
             )
 
         if intent == "edit_task":
@@ -549,7 +559,7 @@ def resolve_pending(pending, message):
         clear_pending()
 
         if action is None:
-            return jsonify({
+            return reply("error", {
                 "response": "That operation is no longer available."
             })
         return action(task_id)
@@ -593,7 +603,7 @@ def resolve_pending(pending, message):
         return do_search(query)
 
     clear_pending()
-    return jsonify({
+    return reply("error", {
         "response": "Something went wrong with that request. Please try again."
     })
 
@@ -615,12 +625,12 @@ def dispatch(parsed, message):
 
         if task_id is None:
             set_pending(intent, "task_id")
-            return jsonify({
+            return reply("slot_prompt", {
                 "response": f"Which task ID would you like to {verb}? (e.g., <b>2</b>)"
             })
 
         if not valid_task_id(task_id):
-            return jsonify({"response": "Please provide a valid task number."})
+            return reply("invalid_input", {"response": "Please provide a valid task number."})
 
         # A resolved pronoun is already backed by conversation context.
         # Otherwise require an explicit ID, not just any number in the text.
@@ -628,7 +638,7 @@ def dispatch(parsed, message):
             message, task_id, intent
         ):
             set_pending(intent, "task_id")
-            return jsonify({
+            return reply("slot_prompt", {
                 "response": f"Which task number do you mean? Please specify the ID to {verb}."
             })
 
@@ -643,7 +653,7 @@ def dispatch(parsed, message):
         )
 
     elif intent == "greeting":
-        return jsonify({
+        return reply("success", {
             "response": (
                 "Hello! I'm your task assistant. You can try:<br>"
                 "• add buy groceries<br>"
@@ -663,9 +673,9 @@ def dispatch(parsed, message):
         remember_if_single(tasks)
 
         if not tasks:
-            return jsonify({"response": "No tasks due today 🎉"})
+            return reply("success", {"response": "No tasks due today 🎉"})
 
-        return jsonify({
+        return reply("success", {
             "response": "Today's tasks:<br>" + task_lines(tasks)
         })
 
@@ -674,9 +684,9 @@ def dispatch(parsed, message):
         remember_if_single(tasks)
 
         if not tasks:
-            return jsonify({"response": "You have no pending tasks! 🎉"})
+            return reply("success", {"response": "You have no pending tasks! 🎉"})
 
-        return jsonify({
+        return reply("success", {
             "response": "Here are your tasks:<br>" + task_lines(tasks),
             "tasks": [
                 {"id": task.id, "title": task.title}
@@ -685,7 +695,7 @@ def dispatch(parsed, message):
         })
 
     elif intent == "help":
-        return jsonify({
+        return reply("success", {
             "response": (
                 "Here's what I understand:<br><br>"
                 "• <b>add</b> [task] — add a new task<br>"
@@ -711,16 +721,16 @@ def dispatch(parsed, message):
         count = len(get_tasks())
 
         if count == 0:
-            return jsonify({
+            return reply("success", {
                 "response": "You have no pending tasks! Great job."
             })
 
         if count == 1:
-            return jsonify({
+            return reply("success", {
                 "response": "You have <b>1</b> pending task."
             })
 
-        return jsonify({
+        return reply("success", {
             "response": f"You have <b>{count}</b> pending tasks."
         })
 
@@ -729,7 +739,7 @@ def dispatch(parsed, message):
 
         if not query:
             set_pending("search_tasks", "keyword")
-            return jsonify({
+            return reply("slot_prompt", {
                 "response": "What would you like me to search for?"
             })
 
@@ -744,9 +754,9 @@ def dispatch(parsed, message):
         remember_if_single(overdue)
 
         if not overdue:
-            return jsonify({"response": "Nothing is overdue 🎉"})
+            return reply("success", {"response": "Nothing is overdue 🎉"})
 
-        return jsonify({
+        return reply("success", {
             "response": "Overdue tasks:<br>" + task_lines(overdue)
         })
 
@@ -754,7 +764,7 @@ def dispatch(parsed, message):
         return do_undo()
 
     elif intent == "unknown_hint":
-        return jsonify({
+        return reply("fallback", {
             "response": (
                 "Did you want to add something? Try:<br>"
                 f"• <b>add</b> {message}<br><br>"
@@ -762,7 +772,7 @@ def dispatch(parsed, message):
             )
         })
 
-    return jsonify({
+    return reply("fallback", {
         "response": (
             "I didn't quite understand that.<br><br>"
             "Here's what I can do:<br>"
@@ -819,74 +829,126 @@ def reset_context():
     return jsonify({"ok": True})
 
 
-@task_bp.route("/chat", methods=["POST"])
-def chat():
-    data = request.get_json(silent=True)
-
-    if not isinstance(data, dict):
-        return jsonify({"response": "Invalid request."}), 400
-
-    message = data.get("message")
-
-    if not isinstance(message, str) or not message.strip():
-        return jsonify({"response": "Please type something!"}), 400
-
-    message = message.strip()
+def process_chat(message, metadata):
+    """Execute one valid interaction; keep its effective intent for logging."""
     pending, expired = get_pending()
+    metadata["expired"] = expired
 
     # Cancellation can be handled without running NLP.
     if is_cancel(message):
         if pending:
+            metadata["intent"] = "cancel_pending"
             clear_pending()
-            log_interaction(message, "cancel_pending")
-            return jsonify({
+            return reply("cancelled", {
                 "response": "Okay, cancelled. What else can I help with?"
             })
 
-        log_interaction(message, "cancel_no_pending")
-        return jsonify({
-            "response": (
-                "The previous question timed out."
-                if expired
-                else "There is no unfinished operation to cancel."
-            )
+        metadata["intent"] = "cancel_no_pending"
+        if expired:
+            return reply("expired", {
+                "response": "The previous question timed out."
+            })
+        return reply("no_change", {
+            "response": "There is no unfinished operation to cancel."
         })
 
     # Parse each message exactly once.
     parsed = parse_message(message)
+    metadata["intent"] = parsed["intent"]
 
     if pending:
         kind = classify_while_pending(pending, parsed, message)
 
         if kind == "answer":
-            log_interaction(message, f"{pending['intent']}_slot_fill")
+            metadata["intent"] = f"{pending['intent']}_slot_fill"
             return resolve_pending(pending, message)
 
         if kind == "side":
+            metadata["intent"] = f"{parsed['intent']}_side_question"
             touch_pending(pending)
-            log_interaction(message, f"{parsed['intent']}_side_question")
             return with_reminder(dispatch(parsed, message), pending)
 
         # A new command replaces the pending action.
         clear_pending()
-
-    log_interaction(message, parsed["intent"])
 
     # Resolve references to the last task.
     if parsed["refers_back"] and parsed["task_id"] is None:
         last = get_last_task()
 
         if not last:
-            response = jsonify({"response": NO_CONTEXT_MSG})
-            if expired:
-                return prepend_message(response, "The previous question timed out.")
-            return response
+            return reply("invalid_input", {"response": NO_CONTEXT_MSG})
 
         parsed["task_id"] = last["id"]
 
-    response = dispatch(parsed, message)
+    return dispatch(parsed, message)
 
-    if expired:
-        return prepend_message(response, "The previous question timed out.")
 
-    return response
+def finish_interaction(message, input_method, metadata, response):
+    """Record exactly one log attempt, after the operation has returned."""
+    payload = response.get_json()
+    outcome = payload["outcome"]
+
+    if metadata.get("expired"):
+        payload["pending_expired"] = True
+
+        # Do not replace a successful new operation with an expiry outcome.
+        # Expiry is the primary outcome only for an expired follow-up/fallback.
+        if outcome != "expired":
+            payload["response"] = (
+                "The previous question timed out.<br><br>"
+                + payload["response"]
+            )
+            if outcome == "fallback":
+                outcome = "expired"
+                payload["outcome"] = outcome
+
+    try:
+        log_interaction(
+            user_input=message,
+            detected_intent=metadata["intent"],
+            input_method=input_method,
+            outcome=outcome,
+        )
+    except sqlite3.Error:
+        # A task may already have been committed. Do not claim that it
+        # failed, or encourage the user to repeat a completed operation.
+        current_app.logger.exception("Could not save an interaction log.")
+        payload["logging_failed"] = True
+
+    return replace_payload(response, payload)
+
+
+@task_bp.route("/chat", methods=["POST"])
+def chat():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return reply("invalid_input", {"response": "Invalid request."}, 400)
+
+    message = data.get("message")
+
+    if not isinstance(message, str) or not message.strip():
+        return reply("invalid_input", {"response": "Please type something!"}, 400)
+
+    message = message.strip()
+
+    # The existing frontend defaults to chat. Once Stage 4 is wired,
+    # GUI button requests will explicitly send source="gui_button".
+    source = data.get("source", "chat")
+    input_method = (
+        source
+        if isinstance(source, str) and source in {"chat", "gui_button"}
+        else "unknown"
+    )
+
+    metadata = {"intent": "unknown", "expired": False}
+
+    try:
+        response = process_chat(message, metadata)
+    except Exception:
+        current_app.logger.exception("Could not process a chat interaction.")
+        response = reply("error", {
+            "response": "Something went wrong while processing your request."
+        }, 500)
+
+    return finish_interaction(message, input_method, metadata, response)
