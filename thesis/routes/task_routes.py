@@ -12,6 +12,7 @@ from services.task_service import (
 )
 from chatbot.chatbot_engine import (
     parse_message,
+    extract_task_id,
     is_pure_command,
     extract_task_details,
     parse_due_date,
@@ -25,6 +26,19 @@ MAX_ATTEMPTS = 2
 LAST_TASK_TTL = 10 * 60
 PENDING_TTL = 5 * 60
 MAX_TASK_ID = 2**63 - 1
+MAX_MESSAGE_LENGTH = 500
+MAX_SESSION_VALUE_BYTES = 3500
+
+PENDING_ID_RE = re.compile(
+    r"(?:task\s+(?:number\s+)?)?#?([0-9]{1,19})(?:\s+please)?",
+    re.IGNORECASE,
+)
+
+GUI_ACTION_RE = re.compile(
+    r"(complete|delete)\s+task\s+([0-9]{1,19})",
+    re.IGNORECASE,
+)
+
 
 CANCEL_WORDS = {
     "cancel", "nevermind", "never mind", "stop",
@@ -44,9 +58,7 @@ NO_CONTEXT_MSG = (
 )
 
 
-# ============================================================
-# FORMATTING AND VALIDATION
-# ============================================================
+
 
 def format_due_date(due):
     if not due:
@@ -59,41 +71,39 @@ def format_due_date(due):
     except ValueError:
         return due
 
+def serialize_task(task, now=None):
+    if now is None:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    return {
+        "id": task.id,
+        "title": task.title,
+        "due_date": task.due_date,
+        "status": task.status,
+        "overdue": bool(
+            task.status == "pending"
+            and task.due_date
+            and task.due_date < now
+        ),
+    }
+
+
 
 def valid_task_id(task_id):
     return type(task_id) is int and 0 < task_id <= MAX_TASK_ID
 
 
 def explicit_mutation_target(message, task_id, intent):
-    """Reject ambiguous numeric targets for completion/deletion.
+    
 
-    Accept an explicit 'task 2' or an unambiguous short command such
-    as 'delete 2'. An arbitrary number in 'delete 2 emails' is not
-    sufficient evidence that the user means a database task ID.
-    """
-    for match in re.finditer(r"\btask\s+#?([0-9]{1,19})\b", message, re.I):
-        if int(match.group(1)) == task_id:
-            return True
-
-    verbs = (
-        r"complete|finish|finished|done|mark|close|check"
-        if intent == "complete_task"
-        else r"delete|remove|cancel|drop|erase"
+    return (
+        intent in TARGETED
+        and valid_task_id(task_id)
+        and extract_task_id(message) == task_id
     )
-    match = re.fullmatch(
-        r"\s*(?:(?:please|can you|could you|would you)\s+)*"
-        r"(?:(?:i\s+)?(?:want|need)\s+to\s+)?"
-        r"(?:" + verbs + r")\s+#?([0-9]{1,19})"
-        r"(?:\s+(?:as\s+done|done|please|now))*[.!?]*\s*",
-        message,
-        re.I,
-    )
-    return bool(match and int(match.group(1)) == task_id)
 
 
-# ============================================================
-# CONVERSATIONAL CONTEXT
-# ============================================================
+
 
 def remember_task(task_id, title):
     session["last_task"] = {
@@ -108,7 +118,7 @@ def forget_task(task_id):
 
 
 def remember_if_single(tasks):
-    """Keep a reference only when a query returns exactly one task."""
+    
     if len(tasks) == 1:
         remember_task(tasks[0].id, tasks[0].title)
     else:
@@ -135,7 +145,7 @@ def get_last_task():
 
 
 def get_pending():
-    """Return (pending_action, expired)."""
+    
     pending = session.get("pending")
 
     if pending and time.time() - pending.get("at", 0) > PENDING_TTL:
@@ -169,68 +179,80 @@ def is_cancel(message):
 
 
 def extract_pending_task_id(message):
-    """Accept only a standalone ID or an explicit contextual reference."""
+    
+
     text = message.strip().rstrip(".!?").strip()
 
-    match = re.fullmatch(
-        r"(?:task\s+)?#?([0-9]{1,19})",
-        text,
-        re.I,
-    )
+    match = PENDING_ID_RE.fullmatch(text)
 
     if match:
         task_id = int(match.group(1))
-        return task_id if valid_task_id(task_id) else None
+
+        if valid_task_id(task_id):
+            return task_id
+
+        return None
 
     if REF_PATTERN.fullmatch(text):
         last = get_last_task()
+
         return last["id"] if last else None
 
     return None
 
 
 def classify_while_pending(pending, parsed, message):
-    """Classify a message as an answer, side question or new command."""
+    
+
     intent = parsed["intent"]
     slot = pending["slot"]
+
     text = message.strip().rstrip(".!?").strip()
 
-    # Explicit ID/reference answers take priority over NLP keywords.
+    
     if slot == "task_id" and (
-        re.fullmatch(r"(?:task\s+)?#?[0-9]+", text, re.I)
+        PENDING_ID_RE.fullmatch(text)
         or REF_PATTERN.fullmatch(text)
     ):
         return "answer"
 
-    # A standalone "today" can supply a missing date.
-    if slot in {"title", "new_due_date"} and text.lower() == "today":
+    
+    if slot in FREE_TEXT_SLOTS and text.lower() == "today":
         return "answer"
 
+    
     if intent in {"unknown", "unknown_hint"}:
         return "answer"
 
-    # "undo" is an explicit new command, not a title or a date.
+    
+    if intent in TARGETED:
+        return "command"
+
+    
     if intent == "undo" and is_pure_command(message):
         return "command"
 
+    
     if slot in FREE_TEXT_SLOTS and intent != "add_task":
-        targeted = intent in TARGETED and (
-            parsed["task_id"] is not None or parsed["refers_back"]
-        )
+
         new_search = (
             slot == "keyword"
             and intent == "search_tasks"
             and bool(parsed["task_title"])
         )
 
-        if not (targeted or new_search or is_pure_command(message)):
+        if not (new_search or is_pure_command(message)):
             return "answer"
 
+    
     if intent == "search_tasks":
+
         if parsed["task_title"] and slot == "task_id":
             return "side"
+
         return "command"
 
+    
     return "side" if intent in READ_ONLY else "command"
 
 
@@ -258,14 +280,14 @@ def reminder_for(pending):
 
 
 def reply(outcome, payload, status=200):
-    """Build a chat response with an explicit, machine-readable outcome."""
+    
     response = jsonify({**payload, "outcome": outcome})
     response.status_code = status
     return response
 
 
 def replace_payload(response, payload):
-    """Preserve HTTP status when adding contextual information."""
+    
     updated = jsonify(payload)
     updated.status_code = response.status_code
     return updated
@@ -292,15 +314,50 @@ def retry_pending(pending, message, outcome="invalid_input"):
     })
 
 
-# ============================================================
-# UNDO AND TASK HANDLERS
-# ============================================================
+
 
 def push_undo(entry):
     stack = session.get("undo_stack", [])
     stack.append(entry)
     session["undo_stack"] = stack[-MAX_UNDO:]
 
+def trim_undo_history():
+    
+
+    stack = list(session.get("undo_stack", []))
+
+    if not stack:
+        return False
+
+    serializer = (
+        current_app.session_interface.get_signing_serializer(
+            current_app
+        )
+    )
+
+    if serializer is None:
+        return False
+
+    original_length = len(stack)
+
+    while stack:
+        candidate = dict(session)
+        candidate["undo_stack"] = stack
+
+        value = serializer.dumps(candidate)
+
+        if len(value.encode("utf-8")) <= MAX_SESSION_VALUE_BYTES:
+            break
+
+        
+        stack.pop(0)
+
+    if len(stack) == original_length:
+        return False
+
+    session["undo_stack"] = stack
+
+    return True
 
 def snapshot(task_id):
     if not valid_task_id(task_id):
@@ -370,7 +427,7 @@ def do_delete(task_id):
 
 
 def handle_edit(task_id=None, title=None, due=None, edit_field=None):
-    """Handle a complete edit request or ask for missing information."""
+    
     if task_id is None:
         set_pending(
             "edit_task", "task_id",
@@ -399,6 +456,22 @@ def handle_edit(task_id=None, title=None, due=None, edit_field=None):
             "response": f"What should the new title of task {task_id} be?"
         })
 
+    
+    if title is not None and title == snap["title"]:
+        title = None
+
+    if due is not None and due == snap["due_date"]:
+        due = None
+
+    
+    if title is None and due is None:
+        clear_pending()
+        remember_task(task_id, snap["title"])
+
+        return reply("no_change", {
+            "response": "The task already has those details."
+        })
+
     if not update_task(task_id, title=title, due_date=due):
         return reply("no_change", {
             "response": f"I couldn't update task {task_id}."
@@ -424,7 +497,7 @@ def handle_edit(task_id=None, title=None, due=None, edit_field=None):
 
 
 def task_lines(tasks):
-    """Format task listings consistently in all chat queries."""
+    
     lines = []
     for task in tasks:
         line = f"• [ID: {task.id}] {task.title}"
@@ -460,7 +533,7 @@ def do_undo():
 
     if entry["type"] == "remove":
         if not delete_task(entry["id"]):
-            # Discard an undo entry that can no longer be applied.
+            
             stack.pop()
             session["undo_stack"] = stack
             return reply("no_change", {
@@ -483,7 +556,7 @@ def do_undo():
         session["undo_stack"] = stack
         return reply("error", {"response": "That undo operation is not supported."})
 
-    # Remove the entry only after a successful operation.
+    
     stack.pop()
     session["undo_stack"] = stack
     return reply("success", {"response": f"Undid {entry['label']}."})
@@ -495,16 +568,14 @@ ID_ACTIONS = {
 }
 
 
-# ============================================================
-# PENDING ACTION RESOLUTION
-# ============================================================
+
 
 def resolve_pending(pending, message):
-    """Fill the missing information in an unfinished operation."""
+    
     intent = pending["intent"]
     slot = pending["slot"]
 
-    # Waiting for the title of a new task.
+    
     if slot == "title":
         title, extracted_due = extract_task_details(
             message, strip_command=False,
@@ -527,7 +598,7 @@ def resolve_pending(pending, message):
 
         return do_add(title, due)
 
-    # Waiting for the ID of an existing task.
+    
     if slot == "task_id":
         task_id = extract_pending_task_id(message)
 
@@ -564,7 +635,7 @@ def resolve_pending(pending, message):
             })
         return action(task_id)
 
-    # Waiting for a new title: preserve the user's capitalization.
+    
     if slot == "new_title":
         title = message.strip()
         if not title:
@@ -576,7 +647,7 @@ def resolve_pending(pending, message):
             task_id=task_id, title=title, edit_field="title",
         )
 
-    # Waiting for a new deadline.
+    
     if slot == "new_due_date":
         due = parse_due_date(message)
 
@@ -593,7 +664,7 @@ def resolve_pending(pending, message):
             task_id=task_id, due=due, edit_field="due_date",
         )
 
-    # Waiting for a search keyword.
+    
     if slot == "keyword":
         query = message.strip()
         if not query:
@@ -608,12 +679,10 @@ def resolve_pending(pending, message):
     })
 
 
-# ============================================================
-# INTENT DISPATCH
-# ============================================================
+
 
 def dispatch(parsed, message):
-    """Run one parsed command and return a Flask JSON response."""
+    
     intent = parsed["intent"]
 
     if intent == "add_task":
@@ -632,8 +701,7 @@ def dispatch(parsed, message):
         if not valid_task_id(task_id):
             return reply("invalid_input", {"response": "Please provide a valid task number."})
 
-        # A resolved pronoun is already backed by conversation context.
-        # Otherwise require an explicit ID, not just any number in the text.
+        
         if not parsed["refers_back"] and not explicit_mutation_target(
             message, task_id, intent
         ):
@@ -645,8 +713,24 @@ def dispatch(parsed, message):
         return ID_ACTIONS[intent](task_id)
 
     elif intent == "edit_task":
+        task_id = parsed["task_id"]
+
+        if task_id is not None and not valid_task_id(task_id):
+            return reply("invalid_input", {
+                "response": "Please provide a valid task number."
+            })
+
+        if task_id is not None and not parsed["refers_back"]:
+
+            if not explicit_mutation_target(
+                message,
+                task_id,
+                intent,
+            ):
+                task_id = None
+
         return handle_edit(
-            task_id=parsed["task_id"],
+            task_id=task_id,
             title=parsed["task_title"],
             due=parsed["due_date"],
             edit_field=parsed.get("edit_field"),
@@ -681,15 +765,21 @@ def dispatch(parsed, message):
 
     elif intent == "show_tasks":
         tasks = get_tasks()
+
         remember_if_single(tasks)
 
         if not tasks:
-            return reply("success", {"response": "You have no pending tasks! 🎉"})
+            return reply("success", {
+                "response": "You have no pending tasks! 🎉",
+                "tasks": [],
+            })
+
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
 
         return reply("success", {
             "response": "Here are your tasks:<br>" + task_lines(tasks),
             "tasks": [
-                {"id": task.id, "title": task.title}
+                serialize_task(task, now)
                 for task in tasks
             ],
         })
@@ -786,21 +876,14 @@ def dispatch(parsed, message):
     })
 
 
-# ============================================================
-# API ENDPOINTS
-# ============================================================
+
 
 @task_bp.route("/tasks", methods=["GET"])
 def get_all_tasks():
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
+
     return jsonify([
-        {
-            "id": task.id,
-            "title": task.title,
-            "due_date": task.due_date,
-            "status": task.status,
-            "overdue": bool(task.due_date and task.due_date < now),
-        }
+        serialize_task(task, now)
         for task in get_tasks()
     ])
 
@@ -810,89 +893,208 @@ def test_nlp():
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
-        return jsonify({"error": "Invalid request"}), 400
+        return jsonify({
+            "error": "Invalid request"
+        }), 400
 
     message = data.get("message")
 
     if not isinstance(message, str) or not message.strip():
-        return jsonify({"error": "No message provided"}), 400
+        return jsonify({
+            "error": "No message provided"
+        }), 400
+
+    if len(message.strip()) > MAX_MESSAGE_LENGTH:
+        return jsonify({
+            "error": "Message is too long."
+        }), 400
 
     parsed = parse_message(message.strip())
-    return jsonify({"original": message, "parsed": parsed})
+
+    return jsonify({
+        "original": message,
+        "parsed": parsed,
+    })
 
 
 @task_bp.route("/reset", methods=["POST"])
 def reset_context():
     clear_pending()
     session.pop("last_task", None)
-    # Keep undo history: clearing chat does not reverse task changes.
+    
     return jsonify({"ok": True})
 
+def process_gui_action(message, pending, metadata):
+    
 
-def process_chat(message, metadata):
-    """Execute one valid interaction; keep its effective intent for logging."""
+    match = GUI_ACTION_RE.fullmatch(message)
+
+    if not match or not valid_task_id(int(match.group(2))):
+        metadata["intent"] = "invalid_gui_action"
+
+        return reply("invalid_input", {
+            "response": "Invalid task panel action."
+        }, 400)
+
+    verb, raw_id = match.groups()
+
+    task_id = int(raw_id)
+
+    intent = (
+        "complete_task"
+        if verb.lower() == "complete"
+        else "delete_task"
+    )
+
+    metadata["intent"] = intent
+
+    
+    clear_pending()
+
+    response = ID_ACTIONS[intent](task_id)
+
+    if pending:
+        payload = response.get_json()
+
+        payload["response"] += (
+            "<br><br>Your previous unfinished request was cancelled."
+        )
+
+        return replace_payload(response, payload)
+
+    return response
+
+def process_chat(message, metadata, input_method="chat"):
+    
+
     pending, expired = get_pending()
+
     metadata["expired"] = expired
 
-    # Cancellation can be handled without running NLP.
+    
+    if input_method == "gui_button":
+        return process_gui_action(
+            message,
+            pending,
+            metadata,
+        )
+
+    
+
     if is_cancel(message):
+
         if pending:
             metadata["intent"] = "cancel_pending"
+
             clear_pending()
+
             return reply("cancelled", {
-                "response": "Okay, cancelled. What else can I help with?"
+                "response": (
+                    "Okay, cancelled. "
+                    "What else can I help with?"
+                )
             })
 
         metadata["intent"] = "cancel_no_pending"
+
         if expired:
             return reply("expired", {
                 "response": "The previous question timed out."
             })
+
         return reply("no_change", {
-            "response": "There is no unfinished operation to cancel."
+            "response": (
+                "There is no unfinished operation to cancel."
+            )
         })
 
-    # Parse each message exactly once.
+    
+
     parsed = parse_message(message)
+
     metadata["intent"] = parsed["intent"]
 
+    
+
+    if parsed["intent"] == "negated_command":
+
+        if pending:
+            clear_pending()
+
+            return reply("cancelled", {
+                "response": (
+                    "Understood. I won't make any changes. "
+                    "Your unfinished request was cancelled."
+                )
+            })
+
+        return reply("no_change", {
+            "response": "Understood. I won't make any changes."
+        })
+
+    
+
     if pending:
-        kind = classify_while_pending(pending, parsed, message)
+
+        kind = classify_while_pending(
+            pending,
+            parsed,
+            message,
+        )
 
         if kind == "answer":
-            metadata["intent"] = f"{pending['intent']}_slot_fill"
-            return resolve_pending(pending, message)
+
+            metadata["intent"] = (
+                f"{pending['intent']}_slot_fill"
+            )
+
+            return resolve_pending(
+                pending,
+                message,
+            )
 
         if kind == "side":
-            metadata["intent"] = f"{parsed['intent']}_side_question"
-            touch_pending(pending)
-            return with_reminder(dispatch(parsed, message), pending)
 
-        # A new command replaces the pending action.
+            metadata["intent"] = (
+                f"{parsed['intent']}_side_question"
+            )
+
+            touch_pending(pending)
+
+            return with_reminder(
+                dispatch(parsed, message),
+                pending,
+            )
+
+        
         clear_pending()
 
-    # Resolve references to the last task.
+    
     if parsed["refers_back"] and parsed["task_id"] is None:
+
         last = get_last_task()
 
         if not last:
-            return reply("invalid_input", {"response": NO_CONTEXT_MSG})
+            return reply("invalid_input", {
+                "response": NO_CONTEXT_MSG
+            })
 
         parsed["task_id"] = last["id"]
+
+    
 
     return dispatch(parsed, message)
 
 
 def finish_interaction(message, input_method, metadata, response):
-    """Record exactly one log attempt, after the operation has returned."""
+    
     payload = response.get_json()
     outcome = payload["outcome"]
 
     if metadata.get("expired"):
         payload["pending_expired"] = True
 
-        # Do not replace a successful new operation with an expiry outcome.
-        # Expiry is the primary outcome only for an expired follow-up/fallback.
+        
         if outcome != "expired":
             payload["response"] = (
                 "The previous question timed out.<br><br>"
@@ -910,10 +1112,17 @@ def finish_interaction(message, input_method, metadata, response):
             outcome=outcome,
         )
     except sqlite3.Error:
-        # A task may already have been committed. Do not claim that it
-        # failed, or encourage the user to repeat a completed operation.
+        
         current_app.logger.exception("Could not save an interaction log.")
         payload["logging_failed"] = True
+
+    if trim_undo_history():
+        payload["undo_trimmed"] = True
+
+        payload["response"] += (
+            "<br><br>Some undo history was removed "
+            "to keep the session small."
+        )
 
     return replace_payload(response, payload)
 
@@ -923,32 +1132,64 @@ def chat():
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
-        return reply("invalid_input", {"response": "Invalid request."}, 400)
+        return reply("invalid_input", {
+            "response": "Invalid request."
+        }, 400)
 
     message = data.get("message")
 
     if not isinstance(message, str) or not message.strip():
-        return reply("invalid_input", {"response": "Please type something!"}, 400)
+        return reply("invalid_input", {
+            "response": "Please type something!"
+        }, 400)
 
     message = message.strip()
 
-    # The existing frontend defaults to chat. Once Stage 4 is wired,
-    # GUI button requests will explicitly send source="gui_button".
+    
+    if len(message) > MAX_MESSAGE_LENGTH:
+        return reply("invalid_input", {
+            "response": (
+                "Your message is too long. "
+                "Please use up to 500 characters."
+            )
+        }, 400)
+
+    
     source = data.get("source", "chat")
+
     input_method = (
         source
-        if isinstance(source, str) and source in {"chat", "gui_button"}
+        if isinstance(source, str)
+        and source in {"chat", "gui_button"}
         else "unknown"
     )
 
-    metadata = {"intent": "unknown", "expired": False}
+    metadata = {
+        "intent": "unknown",
+        "expired": False,
+    }
 
     try:
-        response = process_chat(message, metadata)
+        response = process_chat(
+            message,
+            metadata,
+            input_method,
+        )
+
     except Exception:
-        current_app.logger.exception("Could not process a chat interaction.")
+        current_app.logger.exception(
+            "Could not process a chat interaction."
+        )
+
         response = reply("error", {
-            "response": "Something went wrong while processing your request."
+            "response": (
+                "Something went wrong while processing your request."
+            )
         }, 500)
 
-    return finish_interaction(message, input_method, metadata, response)
+    return finish_interaction(
+        message,
+        input_method,
+        metadata,
+        response,
+    )

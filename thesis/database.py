@@ -18,6 +18,7 @@ def get_connection():
 
 def init_db():
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,7 +40,7 @@ def init_db():
             )
         """)
 
-        # Migrate existing databases without deleting stored data.
+        
         columns = {
             row["name"]
             for row in conn.execute(

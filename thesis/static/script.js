@@ -33,15 +33,14 @@ function setBusy(value, sending = false) {
     document.getElementById("clearChat").disabled = value;
     document.getElementById("refreshTasks").disabled = value;
 
-    // Serialize actions to avoid overlapping changes to Flask session cookies.
+    
     document.querySelectorAll(".task-actions button").forEach(button => {
         button.disabled = value || button.dataset.invalidId === "true";
     });
 }
 
 function appendBotText(container, text) {
-    // The Flask API uses only <br> and <b> for chat formatting.
-    // Build these elements explicitly; render everything else as text.
+    
     const fragments = String(text).split(
         /(<br\s*\/?>|<\/?b>|\r?\n)/gi
     );
@@ -136,8 +135,7 @@ function reportConnectionError(error) {
 function formatDueDate(value) {
     if (!value) return null;
 
-    // The backend stores local wall-clock dates. Avoid converting them
-    // through UTC or the browser's timezone.
+    
     const match = String(value).match(
         /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::\d{2})?)?$/
     );
@@ -166,7 +164,7 @@ function createActionButton(action, task) {
     button.setAttribute("aria-label", label);
     button.title = label;
 
-    // Avoid sending a rounded or invalid numeric identifier to the API.
+    
     const validId = Number.isSafeInteger(task.id) && task.id > 0;
     button.dataset.invalidId = String(!validId);
     button.disabled = busy || !validId;
@@ -257,8 +255,7 @@ async function loadTasks() {
         reportConnectionError(error);
         errorMessage.textContent = "Could not refresh tasks. Displayed tasks may be out of date.";
         errorMessage.hidden = false;
-        // Keep the last successfully loaded list instead of showing an
-        // incorrect empty state when the request fails.
+        
         return false;
     } finally {
         list.setAttribute("aria-busy", "false");
@@ -284,7 +281,7 @@ async function sendMessage(forcedMessage = null, source = "chat") {
 
     addMessage("user", message, source);
 
-    // Clicking a task card should not erase a partially typed draft.
+    
     if (source === "chat") input.value = "";
 
     setBusy(true, true);
@@ -304,7 +301,7 @@ async function sendMessage(forcedMessage = null, source = "chat") {
         addMessage("bot", data.response);
 
         if (data.logging_failed === true) {
-            // The action may have succeeded; do not encourage a retry.
+            
             addMessage("bot", "The operation's research log could not be saved.");
             console.warn("The server reported a research logging failure.");
         }
@@ -342,8 +339,7 @@ async function clearConversation() {
 
         setStatus("online");
 
-        // Clear the visible conversation only after a successful server reset.
-        // The backend intentionally retains tasks and undo history.
+        
         document.getElementById("chatbox").replaceChildren();
         addMessage("bot", "Chat cleared! How can I help you?");
     } catch (error) {
@@ -375,8 +371,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     addMessage("bot", WELCOME_MESSAGE);
 
-    // A real form supports both Enter and clicking Send without
-    // accidentally passing a MouseEvent as the forcedMessage argument.
+    
     form.addEventListener("submit", event => {
         event.preventDefault();
         sendMessage();

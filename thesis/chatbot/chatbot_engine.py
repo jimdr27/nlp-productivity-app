@@ -6,9 +6,6 @@ import dateparser
 import spacy
 
 
-# ============================================================
-# NLP MODEL
-# ============================================================
 
 nlp = None
 
@@ -21,194 +18,369 @@ def get_nlp():
 
 
 @lru_cache(maxsize=128)
-def get_doc(lowered_text):
-    """Reuse recently processed spaCy documents."""
-    return get_nlp()(lowered_text)
+def get_doc(text):
+    
+    return get_nlp()(text)
 
 
-# ============================================================
-# VOCABULARY
-# ============================================================
 
 STRONG_ADD = {"add", "remind", "create", "schedule"}
 WEAK_ADD = {"need", "want"}
-
 EDIT_WORDS = {
     "rename", "edit", "update", "change", "reschedule",
     "move", "postpone", "delay", "retitle",
 }
-DATE_EDIT_WORDS = {
-    "reschedule", "postpone", "delay", "move",
-    "due", "date", "deadline",
-}
+DATE_EDIT_WORDS = {"reschedule", "postpone", "delay", "move"}
 TITLE_EDIT_WORDS = {"rename", "retitle"}
-
 COMPLETE_WORDS = {"complete", "finish", "done", "mark", "close"}
 DELETE_WORDS = {"delete", "remove", "cancel", "drop", "erase"}
+SEARCH_WORDS = {"find", "search"}
 HELP_WORDS = {"help", "command", "instruction", "guide"}
-
-COMMAND_VOCAB = {
-    "show", "list", "display", "see", "view",
-    "what", "what's", "whats", "do", "i", "have",
-    "my", "the", "all", "any", "a", "an", "me",
-    "please", "is", "are", "there", "of", "number",
-    "task", "tasks", "pending", "today", "overdue",
-    "how", "many", "count", "total", "help",
-    "hi", "hello", "hey", "undo", "complete",
-    "finish", "done", "mark", "close", "delete",
-    "remove", "drop", "erase", "it", "that", "this",
-    "one", "last", "previous", "latest", "recent",
-    "same", "find", "search", "rename", "edit",
-    "update", "change", "reschedule", "move",
-    "postpone", "delay", "retitle", "cancel",
+GREETING_WORDS = {
+    "hi", "hello", "hey", "morning", "afternoon",
+    "evening", "sup", "howdy",
 }
 
+COMMAND_VOCAB = (
+    STRONG_ADD | WEAK_ADD | EDIT_WORDS | COMPLETE_WORDS | DELETE_WORDS
+    | SEARCH_WORDS | HELP_WORDS | GREETING_WORDS | {
+        "show", "list", "display", "see", "view", "get",
+        "what", "what's", "whats", "do", "i", "have", "my", "the",
+        "all", "any", "a", "an", "me", "please", "is", "are", "there",
+        "of", "number", "task", "tasks", "pending", "today", "overdue",
+        "how", "many", "count", "total", "undo", "it", "that", "this",
+        "one", "last", "previous", "latest", "recent", "same",
+        "can", "could", "would", "should", "you", "to", "as", "kindly",
+        "commands", "instructions", "thanks", "thank", "due",
+        "deadline", "date", "title", "new", "reminder", "reminders",
+        "finished", "completed", "was", "been", "just", "added",
+        "created", "made", "now", "done", "not",
+    }
+)
 
-# ============================================================
-# REGULAR EXPRESSIONS
-# ============================================================
 
-# References to a previously mentioned task. "that report" is NOT a
-# reference: this/that only count when followed by the end of the
-# message, punctuation, or a small set of function words.
-REF_PATTERN = re.compile(
-    r"\b(?:"
-    r"it(?!['’]s)"
-    r"|(?:that|this)(?:\s+(?:task|one))?"
-    r"(?=\s*(?:$|[.,!?]|to\b|please\b|now\b|done\b|finished\b|completed?\b"
-    r"|as\b|for\b|from\b|off\b|and\b|then\b|too\b))"
-    r"|(?:the\s+)?(?:previous|last|latest|recent|same)\s+(?:task|one)"
-    r"|(?:the\s+)?(?:task|one)\s+i\s+(?:just\s+)?(?:added|created|made)"
-    r")\b",
+MAX_TASK_ID = 2**63 - 1
+
+
+COURTESY_RE = re.compile(
+    r"^(?:"
+    r"(?:please|kindly|can\s+you|could\s+you|would\s+you)\b"
+    r"|(?:hi|hello|hey|howdy)\b"
+    r")[\s,:!\-]*",
+    re.IGNORECASE,
+)
+WEAK_ADD_RE = re.compile(
+    r"^(?:i\s+)?(?:need|want|would\s+like)\b(?:\s+to\b)?\s*",
+    re.IGNORECASE,
+)
+PAST_COMPLETE_RE = re.compile(
+    r"^i\s+(?:have\s+)?(?=(?:finished|completed|closed|done|marked)\b)",
     re.IGNORECASE,
 )
 
 HELP_RE = re.compile(
-    r"^\s*(?:(?:please|can you|could you)\s+)?(?:"
-    r"help\b"
+    r"^(?:help(?:\s+me)?(?:\s+please)?$"
+    r"|help(?:\s+me)?\s+(?:with\s+(?:my\s+)?(?:tasks?|the\s+app|commands?)|"
+    r"(?:add|complete|delete|rename|edit|show|list)\s+(?:a\s+|my\s+|the\s+)?tasks?)\b"
     r"|how\s+(?:do|can|should|would)\s+(?:i|we|you)\b"
     r"|how\s+to\b"
     r"|what\s+(?:can\s+you|commands|else\s+can)\b"
     r"|(?:show|list|give)(?:\s+me)?(?:\s+(?:the|your|all))?"
     r"\s+(?:commands|instructions|guide)\b"
-    r")",
+    r"|(?:commands?|instructions?|guide)$)",
+    re.IGNORECASE,
+)
+COUNT_RE = re.compile(
+    r"^(?:how\s+many|count|total|(?:what\s+is\s+)?(?:the\s+)?number\s+of)"
+    r"\s+(?:(?:all|my|the|pending|active|remaining)\s+)*tasks?"
+    r"(?:\s+(?:do\s+i\s+have|are\s+(?:there|pending)|(?:i\s+have)))?$",
+    re.IGNORECASE,
+)
+READ_RE = re.compile(
+    r"^(?:show|list|display|see|view|get)\b"
+    r"(?:\s+me\b)?\s*(?P<query>.*)$",
+    re.IGNORECASE,
+)
+READ_TASKS_RE = re.compile(
+    r"^(?:(?:all|my|the|any|pending|active|remaining|overdue|today's)\s+)*"
+    r"(?:tasks?|task\s+list|to-?do\s+list|list)"
+    r"(?:\s+(?:due\s+today|today|overdue|due|pending|remaining))?$",
+    re.IGNORECASE,
+)
+WHAT_TASKS_RE = re.compile(
+    r"^what\s+(?:(?:are|is)\s+)?(?:(?:my|the|pending|overdue)\s+)*"
+    r"tasks?(?:\s+(?:do\s+i\s+have|are\s+there|are\s+due))?"
+    r"(?:\s+(?:due\s+today|today|overdue|pending))?$",
+    re.IGNORECASE,
+)
+WHAT_TODAY_RE = re.compile(
+    r"^what\s+do\s+i\s+have\s+today$",
+    re.IGNORECASE,
+)
+NEGATED_COMMAND_RE = re.compile(
+    r"^(?:(?:i\s+)?(?:do\s+not|don['’]t|never|not)\s+"
+    r"(?:(?:want|need)\s+to\s+)?"
+    r"|(?:i\s+)?(?:want|need)\s+to\s+not\s+)"
+    r"(?:" + "|".join(sorted(STRONG_ADD | EDIT_WORDS | COMPLETE_WORDS |
+                            DELETE_WORDS | {"undo"})) + r")\b",
     re.IGNORECASE,
 )
 
-# Words that separate "which task" from "the new value".
-# ("due" is deliberately NOT here: "update task 2 due date to friday"
-# must keep "due date" in the head.)
-SEPARATOR = re.compile(
-    r"\b(?:to|for|on|by|until|at|in|as|into)\b", re.IGNORECASE
-)
-TITLE_SEPARATOR = re.compile(r"\b(?:to|as|into)\b", re.IGNORECASE)
 
-# "rename 2 to buy milk": an edit word, then an ID, then a separator.
-# Stricter than "any number + any separator", so "move 2 meetings to
-# friday" is not an edit.
-EDIT_SHORT = re.compile(
-    r"\s*(?:" + "|".join(sorted(EDIT_WORDS)) + r")\s+#?\d+\s+(?:to|as|into)\b"
-)
-
-LEADING_COMMAND = re.compile(
-    r"^\s*(?:(?:please|kindly|could\s+you|can\s+you|would\s+you)\s+)*"
-    r"(?:remind\s+me(?:\s+to)?|add|create|schedule"
-    r"|(?:i\s+)?(?:need|want)(?:\s+to)?)\b"
-    r"(?:\s+(?:a|an|new)\b)*"
-    r"(?:\s+(?:task|reminder|todo|to-do)\b)?"
-    r"(?:\s+(?:to|called|named)\b)?"
-    r"(?:\s+(?:my|the)\s+(?:task\s+|to-?do\s+)?(?:list|tasks)\b)?"
-    r"\s*[:,\-]?\s*",
+REF_PATTERN = re.compile(
+    r"\b(?:"
+    r"(?:the\s+)?(?:task|one)\s+i\s+(?:just\s+)?(?:added|created|made)"
+    r"|(?:the\s+)?(?:previous|last|latest|recent|same)\s+(?:task|one)"
+    r"|(?:that|this)\s+(?:task|one)"
+    r"|it(?!['’]s)"
+    r"|that|this"
+    r")\b(?=\s*(?:$|[.,!?:]|to\b|as\b|for\b|on\b|by\b|at\b|in\b|"
+    r"until\b|into\b|please\b|now\b|today\b|done\b|finished\b|completed\b))",
     re.IGNORECASE,
 )
 
+
+TASK_PREFIX_RE = re.compile(
+    r"^(?:(?:the\s+)?task)\b(?:\s+number\b)?[ \t]*",
+    re.IGNORECASE,
+)
+ID_RE = re.compile(r"^#?([0-9]{1,19})(?=$|\s|[:!?])")
+EDIT_VALUE_RE = re.compile(
+    r"^(?P<separator>to|as|into|for|on|by|until|at|in)\b\s*|^:\s*",
+    re.IGNORECASE,
+)
+MULTIPLE_TARGET_RE = re.compile(
+    r"^(?:and|or|,|&)\s*(?:(?:the\s+)?task\b|#?\d+|it\b|that\b|this\b)",
+    re.IGNORECASE,
+)
+EDIT_FIELD_RE = re.compile(
+    r"^(?P<field>due\s+date|deadline|date|title|name)\b\s*",
+    re.IGNORECASE,
+)
+ACTION_SUFFIX_RE = re.compile(
+    r"^(?:(?:as\s+done|done|please|now|today)\s*)*$", re.IGNORECASE,
+)
+DONE_RE = re.compile(
+    r"^(?:is|was|has\s+been)\s+(?:done|completed|finished)$",
+    re.IGNORECASE,
+)
+INVALID_NUMBER_RE = re.compile(r"^[#\s]*(?:[+\-−]?\d|number\b)", re.I)
+
+
+ADD_DESCRIPTION_RE = re.compile(
+    r"^(?:(?:(?:a|an|new)\s+)*"
+    r"(?:task|reminder|todo|to-do)\b(?:\s+(?:to|called|named)\b)?\s*"
+    r"|(?:to|called|named)\b\s*)?",
+    re.IGNORECASE,
+)
 TRAILING_LIST = re.compile(
     r"\s+(?:(?:to|on|in)\s+)?(?:my|the)\s+"
     r"(?:task\s+|to-?do\s+)?(?:list|tasks)\s*$",
     re.IGNORECASE,
 )
-
 TRAILING_POLITE = re.compile(
-    r"[\s,]*\b(?:please|thanks|thank\s+you)\s*$", re.IGNORECASE
+    r"[\s,]*\b(?:please|thanks|thank\s+you)\s*$", re.IGNORECASE,
 )
-
-DATE_WORD_RE = re.compile(r"\b(?:today|tomorrow|tonight)\b", re.IGNORECASE)
-
-TIME_HINT_RE = re.compile(
-    r"\b(?:"
-    r"\d{1,2}(?::\d{2})?\s*(?:am|pm)"
-    r"|\d{1,2}:\d{2}"
-    r"|at\s+\d{1,2}"
-    r"|noon|midnight"
-    r"|\d+\s*(?:minutes?|mins?|hours?|hrs?)"
-    r")\b",
+SEARCH_PREFIX_RE = re.compile(
+    r"^(?:for\b\s*)?(?:(?:my|the|all|pending)\s+)*"
+    r"tasks?\b(?:\s+(?:containing|about|with|for)\b\s*|\s*$)",
     re.IGNORECASE,
 )
 
-LEADING_CONNECTOR = re.compile(
-    r"\b(?:on|by|at|for|before|until|due|in)\s+$", re.IGNORECASE
-)
 
-WEAK_ADD_RE = re.compile(
-    r"^\s*(?:i\s+)?(?:need|want)\s+to\b",
-    re.IGNORECASE,
-)
 
-# ============================================================
-# BASIC HELPERS
-# ============================================================
+
+def _command_view(text, strip_past=True):
+    
+    offset = len(text) - len(text.lstrip())
+    while True:
+        match = COURTESY_RE.match(text[offset:])
+        if not match:
+            break
+        offset += match.end()
+
+    weak = WEAK_ADD_RE.match(text[offset:])
+    if weak:
+        offset += weak.end()
+    elif strip_past:
+        past = PAST_COMPLETE_RE.match(text[offset:])
+        if past:
+            offset += past.end()
+    return offset, bool(weak)
+
+
+def _leading_word(text):
+    match = re.match(r"[a-z]+\b", text, re.IGNORECASE)
+    return (match.group().lower(), match.end()) if match else ("", 0)
+
+
+def _leading_verb(text, offset, doc=None):
+    
+    word, end = _leading_word(text[offset:])
+    
+    word = {
+        "finished": "finish", "completed": "complete",
+        "closed": "close", "marked": "mark",
+    }.get(word, word)
+    if doc is None:
+        return word, end
+
+    
+    known = STRONG_ADD | EDIT_WORDS | COMPLETE_WORDS | DELETE_WORDS | SEARCH_WORDS
+    if word in known or word == "undo":
+        return word, end
+
+    for token in doc:
+        if token.idx == offset:
+            return token.lemma_.lower(), end
+        if token.idx > offset:
+            break
+    return word, end
+
+
+def _is_negated_command(text):
+    
+    offset = len(text) - len(text.lstrip())
+    while True:
+        match = COURTESY_RE.match(text[offset:])
+        if not match:
+            break
+        offset += match.end()
+    return bool(NEGATED_COMMAND_RE.match(text[offset:]))
+
 
 def is_pure_command(text):
-    """True if every word is command vocabulary, so it can't be a task title."""
+    
+    if _is_negated_command(text):
+        
+        return True
+    offset, _ = _command_view(text)
+    command = text[offset:].strip().rstrip(".!?").strip()
+    if HELP_RE.match(command) or _query_intent(command):
+        return True
     words = re.findall(r"[a-z0-9']+", text.lower())
     return bool(words) and all(
         word in COMMAND_VOCAB or word.isdecimal() for word in words
     )
 
 
-def refers_to_previous(text):
-    """'it', 'that', 'this one', 'the last task', 'the task I just added'."""
-    return bool(REF_PATTERN.search(text.lower()))
-
-
-def extract_task_id(text):
-    """
-    Task ID from the part of the message before the separator word.
-    Prefers 'task 3' / 'task #3', otherwise the first number.
-    """
-    lowered = text.lower()
-    separator = SEPARATOR.search(lowered)
-    head = lowered[:separator.start()] if separator else lowered
-
-    match = re.search(r"\btask\s+#?(\d+)\b", head)
-    if match:
-        return int(match.group(1))
-
-    match = re.search(r"\b\d+\b", head)
-    return int(match.group()) if match else None
-
-
 def _upper_first(text):
-    """Capitalize only the first character; keep the user's other casing."""
+    
     text = re.sub(r"\s+", " ", text).strip(" ,.;:!?-")
     return text[:1].upper() + text[1:] if text else None
 
 
-# ============================================================
-# DATE EXTRACTION
-# ============================================================
+
+
+def _parse_target(text):
+    
+    text = text.strip().rstrip(".!?").strip()
+    reference = REF_PATTERN.match(text)
+    if reference:
+        return "reference", None, text[reference.end():].strip()
+
+    prefix = TASK_PREFIX_RE.match(text)
+    rest = text[prefix.end():].lstrip() if prefix else text
+    match = ID_RE.match(rest)
+    if match:
+        task_id = int(match.group(1))
+        if 0 < task_id <= MAX_TASK_ID:
+            return "id", task_id, rest[match.end():].strip()
+        return "invalid", None, ""
+
+    if INVALID_NUMBER_RE.match(rest):
+        return "invalid", None, ""
+
+   
+    if prefix:
+        if not rest or EDIT_VALUE_RE.match(rest) or EDIT_FIELD_RE.match(rest):
+            return "missing", None, rest
+        if rest.lower() in {"one", "two", "three", "four", "five", "six",
+                            "seven", "eight", "nine", "ten"}:
+            return "missing", None, ""
+        if ACTION_SUFFIX_RE.fullmatch(rest):
+            return "missing", None, rest
+        return "none", None, rest
+
+    return ("missing" if not text else "none"), None, text
+
+
+def _target_from_message(text):
+    offset, _ = _command_view(text)
+    command = text[offset:].strip()
+    verb, end = _leading_verb(command, 0)
+    if verb in EDIT_WORDS | COMPLETE_WORDS | DELETE_WORDS:
+        return _parse_target(command[end:])
+    return _parse_target(command)
+
+
+def extract_task_id(text):
+    
+    kind, task_id, remainder = _target_from_message(text)
+    if kind != "id" or MULTIPLE_TARGET_RE.match(remainder):
+        return None
+    offset, _ = _command_view(text)
+    verb, _ = _leading_verb(text, offset)
+    if verb in COMPLETE_WORDS | DELETE_WORDS and not ACTION_SUFFIX_RE.fullmatch(remainder):
+        return None
+    return task_id
+
+
+def refers_to_previous(text):
+    
+    kind, _, _ = _target_from_message(text)
+    return kind == "reference"
+
+
+
+
+DATE_WORD_RE = re.compile(
+    r"\b(?:today|tomorrow|tonight|"
+    r"(?:(?:next|this)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b",
+    re.IGNORECASE,
+)
+TIME_HINT_RE = re.compile(
+    r"\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)"
+    r"|\d{1,2}:\d{2}|at\s+\d{1,2}\b|noon|midnight"
+    r"|\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?))\b",
+    re.IGNORECASE,
+)
+CLOCK_RE = re.compile(
+    r"\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)"
+    r"|\d{1,2}:\d{2}|noon|midnight)\b",
+    re.IGNORECASE,
+)
+RELATIVE_RE = re.compile(
+    r"\bin\s+\d+\s+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|"
+    r"days?|weeks?|months?|years?)\b",
+    re.IGNORECASE,
+)
+DATETIME_HINT_RE = re.compile(
+    r"\b(?:today|tomorrow|tonight|yesterday|next|this|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"january|february|march|april|may|june|july|august|september|"
+    r"october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec|"
+    r"days?|weeks?|months?|years?)\b|\d{1,4}[-/]\d{1,2}",
+    re.IGNORECASE,
+)
+LEADING_CONNECTOR = re.compile(
+    r"\b(?:on|by|at|for|before|until|due|in)\s+$", re.IGNORECASE,
+)
+
 
 def parse_due_date(text):
-    """
-    'tomorrow 3pm' -> 'YYYY-MM-DD 15:00'
-    'friday'       -> 'YYYY-MM-DD 23:59'  (date-only deadlines end at 23:59,
-                                           so "due today" isn't overdue yet)
-    """
+    
     if not text or not text.strip():
+        return None
+
+    text = text.strip()
+    
+    if re.fullmatch(r"[+\-−]?\d+(?:\.\d+)?", text):
         return None
 
     parsed = dateparser.parse(
         text,
+        languages=["en"],
         settings={
             "PREFER_DATES_FROM": "future",
             "RELATIVE_BASE": datetime.now(),
@@ -216,51 +388,40 @@ def parse_due_date(text):
     )
     if not parsed:
         return None
-
-    if TIME_HINT_RE.search(text.lower()):
+    if TIME_HINT_RE.search(text):
         return parsed.strftime("%Y-%m-%d %H:%M")
     return parsed.strftime("%Y-%m-%d 23:59")
 
 
 def _date_spans(doc, text):
-    """DATE/TIME entities plus today/tomorrow/tonight; adjacent ones merged."""
+    
     raw = [
         (ent.start_char, ent.end_char)
-        for ent in doc.ents
-        if ent.label_ in ("DATE", "TIME")
+        for ent in doc.ents if ent.label_ in ("DATE", "TIME")
     ]
-
-    for match in DATE_WORD_RE.finditer(text):
-        if not any(s <= match.start() < e for s, e in raw):
-            raw.append((match.start(), match.end()))
-
-    raw.sort()
+    for pattern in (DATE_WORD_RE, CLOCK_RE, RELATIVE_RE):
+        raw.extend((m.start(), m.end()) for m in pattern.finditer(text))
 
     merged = []
-    for start, end in raw:
+    for start, end in sorted(raw):
         if merged:
-            gap = text[merged[-1][1]:start].strip()
-            if gap in ("", ",", "at", "on", "@"):
-                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            old_start, old_end = merged[-1]
+            gap = text[old_end:start].strip().lower() if start >= old_end else ""
+            if start <= old_end or gap in ("", ",", "at", "on", "@"):
+                merged[-1] = (old_start, max(old_end, end))
                 continue
         merged.append((start, end))
-
     return merged
 
 
 def extract_due_date(doc, text):
-    """
-    Returns (due_date, (start, end)). The span is what should be removed
-    from the title and includes a leading connector ("on", "by", "in"...).
-    Only "in" is passed to dateparser ("in 2 hours"); the bare span is
-    the fallback for everything else.
-    """
+    
     for start, end in _date_spans(doc, text):
         connector = LEADING_CONNECTOR.search(text[:start])
         span_start = connector.start() if connector else start
 
         candidates = []
-        if connector and connector.group().strip() == "in":
+        if connector and connector.group().strip().lower() in {"in", "at"}:
             candidates.append(text[span_start:end])
         candidates.append(text[start:end])
 
@@ -272,60 +433,51 @@ def extract_due_date(doc, text):
     return None, None
 
 
-# ============================================================
-# TITLE EXTRACTION
-# ============================================================
+
+
+def _add_payload(text):
+    
+    offset, weak = _command_view(text)
+    command = text[offset:]
+    verb, end = _leading_word(command)
+
+    
+    explicit = verb in STRONG_ADD and (not weak or verb in {"add", "remind"})
+    if weak and verb in {"create", "schedule"}:
+        explicit = bool(re.match(
+            r"\s*(?:(?:a|an|new)\s+)*(?:task|reminder|todo|to-do)\b",
+            command[end:], re.I,
+        ))
+    if explicit:
+        command = command[end:].lstrip(" \t:,-")
+        if verb == "remind":
+            command = re.sub(r"^me\b\s*(?:to\b\s*)?", "", command, flags=re.I)
+        command = ADD_DESCRIPTION_RE.sub("", command, count=1)
+    return command.lstrip(" \t:,-") if explicit or weak else text
+
 
 def _clean_title(text, strip_command=True):
-    """
-    Remove the command phrase and trailing list/politeness words.
-    Interior words such as 'in' or 'for' are kept. With
-    strip_command=False (answers to "What should I add?") the text is
-    only tidied, never stripped.
-    """
     if strip_command:
+        text = _add_payload(text)
         text = text.rstrip(" \t.,;:!?")
-        text = LEADING_COMMAND.sub("", text, count=1)
-        text = TRAILING_LIST.sub("", text)
+        
         text = TRAILING_POLITE.sub("", text)
+        text = TRAILING_LIST.sub("", text)
     return _upper_first(text)
 
 
 def extract_task_details(text, doc=None, strip_command=True):
-    """
-    Reusable helper: raw user text -> (task_title, due_date).
-    Keeps the user's original capitalization.
-    """
-    lowered = text.lower()
-    source = text if len(lowered) == len(text) else lowered
+    
+    if doc is None or doc.text != text:
+        doc = get_doc(text)
 
-    if doc is None:
-        doc = get_doc(lowered)
-
-    due, span = extract_due_date(doc, lowered)
+    due, span = extract_due_date(doc, text)
+    source = text
     if span:
         start, end = span
-        source = source[:start] + " " + source[end:]
+        source = text[:start] + " " + text[end:]
 
     return _clean_title(source, strip_command), due
-
-
-# ============================================================
-# INTENT HELPERS
-# ============================================================
-
-def add_is_leading(doc):
-    """True if an add verb comes before any other action verb."""
-    other = EDIT_WORDS | COMPLETE_WORDS | DELETE_WORDS | {"undo"}
-
-    for token in doc:
-        forms = {token.lemma_.lower(), token.text.lower()}
-        if forms & STRONG_ADD:
-            return True
-        if forms & other:
-            return False
-
-    return False
 
 
 def _fill_add_task(user_input, doc, data):
@@ -333,69 +485,109 @@ def _fill_add_task(user_input, doc, data):
     data["task_title"], data["due_date"] = extract_task_details(user_input, doc)
 
 
-def _fill_edit_task(user_input, data, task_id):
-    """
-    Decide whether the user is renaming or rescheduling.
 
-        rename task 2 to Read CSS        -> title
-        reschedule task 2 to friday      -> due_date
-        reschedule task 2 friday         -> due_date (no separator)
-        change task 2 to tomorrow        -> due_date (value parses as a date)
-        rename task 2 to May             -> title    (rename never means date)
-        update task 2: buy milk          -> title    (colon form)
-    """
+
+def _fill_edit_task(verb, kind, task_id, remainder, data):
     data["intent"] = "edit_task"
     data["task_id"] = task_id
+    data["refers_back"] = kind == "reference"
 
-    lowered = user_input.lower().rstrip(" .!?")
-    source = user_input if len(user_input.lower()) == len(user_input) else user_input.lower()
+    field = "due_date" if verb in DATE_EDIT_WORDS else "title"
+    explicit_field = verb in DATE_EDIT_WORDS | TITLE_EDIT_WORDS
 
-    separator = SEPARATOR.search(lowered)
-    head = lowered[:separator.start()] if separator else lowered
-    head_words = set(re.findall(r"[a-z]+", head))
+    field_match = EDIT_FIELD_RE.match(remainder)
+    if field_match and verb not in TITLE_EDIT_WORDS:
+        name = field_match.group("field").lower()
+        field = "title" if name in {"title", "name"} else "due_date"
+        explicit_field = True
+        remainder = remainder[field_match.end():].strip()
 
+    separator = EDIT_VALUE_RE.match(remainder)
     if separator:
-        tail = (
-            lowered[separator.start():]      # keep "in" -> "in 2 days"
-            if separator.group() == "in"
-            else lowered[separator.end():]
-        )
-    else:                                    # "reschedule task 3 friday"
-        anchor = re.search(r"\b\d+\b", lowered) or re.search(r"\bit\b", lowered)
-        tail = lowered[anchor.end():] if anchor else ""
-    tail = tail.strip()
-
-    parsed_date = parse_due_date(tail) if tail else None
-
-    is_date_edit = bool(head_words & DATE_EDIT_WORDS) or (
-        parsed_date is not None and not head_words & TITLE_EDIT_WORDS
-    )
-
-    if is_date_edit:
-        data["edit_field"] = "due_date"
-        data["due_date"] = parsed_date
-        return
-
-    data["edit_field"] = "title"
-    title_separator = TITLE_SEPARATOR.search(lowered)
-    if title_separator:
-        data["task_title"] = _upper_first(source[title_separator.end():])
+        connector = separator.group("separator") or ""
+        value = remainder[separator.end():].strip()
+        if (field == "due_date" or not explicit_field) and connector.lower() in {"in", "at"}:
+            value = connector + " " + value
     else:
-        colon = re.search(r":\s*(.+)$", source)
-        if colon:
-            data["task_title"] = _upper_first(colon.group(1))
+        value = remainder.strip() if field == "due_date" else ""
+
+    value = TRAILING_POLITE.sub("", value).strip()
+    parsed_date = None
+
+    if explicit_field and field == "due_date":
+        parsed_date = parse_due_date(value)
+    elif not explicit_field and value and (
+        DATETIME_HINT_RE.search(value) or TIME_HINT_RE.search(value)
+    ):
+        
+        parsed_date = parse_due_date(value)
+        if parsed_date:
+            field = "due_date"
+
+    data["edit_field"] = field
+    if field == "due_date":
+        data["due_date"] = parsed_date
+    else:
+        data["task_title"] = _upper_first(value)
 
 
-# ============================================================
-# MAIN MESSAGE PARSER
-# ============================================================
+def _query_intent(command):
+    
+    text = command.strip().rstrip(".!?").strip().lower()
+    if COUNT_RE.fullmatch(text):
+        return "count_tasks"
+
+    if text in {"today", "overdue", "show", "list", "display", "view"}:
+        return {"today": "tasks_today", "overdue": "show_overdue"}.get(
+            text, "show_tasks"
+        )
+
+    query = READ_RE.match(text)
+    if query:
+        value = query.group("query").strip()
+        if value not in {"today", "overdue", "all", "pending"} and not READ_TASKS_RE.fullmatch(value):
+            return None
+    elif not (
+        WHAT_TASKS_RE.fullmatch(text)
+        or WHAT_TODAY_RE.fullmatch(text)
+        or READ_TASKS_RE.fullmatch(text)
+    ):
+        return None
+    elif text in {"task", "tasks", "list", "task list", "to-do list", "todo list"}:
+        
+        return None
+
+    if re.search(r"\boverdue\b", text):
+        return "show_overdue"
+    if re.search(r"\btoday\b", text):
+        return "tasks_today"
+    return "show_tasks"
+
+
+def _search_query(text):
+    
+    text = text.strip()
+    match = SEARCH_PREFIX_RE.match(text)
+    if match:
+        text = text[match.end():]
+    else:
+        text = re.sub(r"^for\b\s*", "", text, count=1, flags=re.I)
+    text = TRAILING_POLITE.sub("", text).strip()
+    return text or None
+
+
+def add_is_leading(doc):
+    
+    offset, _ = _command_view(doc.text)
+    verb, _ = _leading_verb(doc.text, offset, doc)
+    return verb in STRONG_ADD
+
+
+
 
 def parse_message(user_input):
-    """Return the detected intent and any extracted task data."""
-    text = user_input.lower()
-    doc = get_doc(text)
-
-    extracted_data = {
+    
+    data = {
         "intent": "unknown",
         "task_title": None,
         "task_id": None,
@@ -403,104 +595,95 @@ def parse_message(user_input):
         "refers_back": False,
         "edit_field": None,
     }
+    if not isinstance(user_input, str) or not user_input.strip():
+        return data
 
-    words = {t.lemma_.lower() for t in doc} | {t.text.lower() for t in doc}
+    text = user_input.strip()
+    if _is_negated_command(text):
+        
+        data["intent"] = "negated_command"
+        return data
 
-    task_id = extract_task_id(text)
-    refers_back = task_id is None and refers_to_previous(text)
-    has_ref = task_id is not None or "task" in words or refers_back
+    doc = get_doc(text)
+    offset, weak = _command_view(text)
+    command = text[offset:].strip().rstrip(".!?").strip()
+    verb, end = _leading_verb(text, offset, doc)
+    body = command[end:].strip()
 
-    delete_words = DELETE_WORDS - {"cancel"} if refers_back else DELETE_WORDS
+    
+    if HELP_RE.match(command) and (not weak or command.lower() in HELP_WORDS):
+        data["intent"] = "help"
+        return data
 
-    has_add = add_is_leading(doc)
-    is_help = bool(HELP_RE.search(text)) or (
-        bool(words & HELP_WORDS) and not has_add and len(doc) <= 4
-    )
+    
+    if verb in STRONG_ADD:
+        _fill_add_task(text, doc, data)
+        return data
 
-    # COUNT TASKS
-    if words & {"many", "count", "total"} and "task" in words:
-        extracted_data["intent"] = "count_tasks"
+    if verb == "undo" and not weak:
+        data["intent"] = "undo"
+        return data
 
-    # HELP
-    elif is_help:
-        extracted_data["intent"] = "help"
+    if verb in EDIT_WORDS | COMPLETE_WORDS | DELETE_WORDS:
+        kind, task_id, remainder = _parse_target(body)
+        has_target = kind in {"id", "reference", "missing", "invalid"}
 
-    # EXPLICIT ADD
-    elif has_add:
-        _fill_add_task(user_input, doc, extracted_data)
+        if verb in EDIT_WORDS and has_target and (not weak or kind in {"id", "reference"}):
+            if MULTIPLE_TARGET_RE.match(remainder):
+                
+                data["intent"] = "unknown_hint"
+                return data
+            _fill_edit_task(verb, kind, task_id, remainder, data)
+            return data
 
-    # UNDO
-    elif "undo" in words:
-        extracted_data["intent"] = "undo"
+        if verb in COMPLETE_WORDS | DELETE_WORDS and has_target:
+            
+            if verb == "cancel" and kind in {"reference", "missing"}:
+                pass
+            elif (not weak or kind in {"id", "reference"}) and ACTION_SUFFIX_RE.fullmatch(remainder):
+                data["intent"] = (
+                    "complete_task" if verb in COMPLETE_WORDS else "delete_task"
+                )
+                data["task_id"] = task_id
+                data["refers_back"] = kind == "reference"
+                return data
 
-    # EDIT TASK
-    elif words & EDIT_WORDS and (
-        "task" in words
-        or refers_back
-        or EDIT_SHORT.match(text)
+    
+    kind, task_id, remainder = _parse_target(command)
+    if not weak and kind in {"id", "reference", "missing"} and DONE_RE.fullmatch(remainder):
+        data["intent"] = "complete_task"
+        data["task_id"] = task_id
+        data["refers_back"] = kind == "reference"
+        return data
+
+    if verb in SEARCH_WORDS and (
+        not weak or SEARCH_PREFIX_RE.match(body)
     ):
-        _fill_edit_task(user_input, extracted_data, task_id)
-        extracted_data["refers_back"] = refers_back
+        data["intent"] = "search_tasks"
+        
+        data["task_title"] = _search_query(text[offset + end:])
+        return data
 
-    # COMPLETE TASK
-    elif words & COMPLETE_WORDS and has_ref:
-        extracted_data["intent"] = "complete_task"
-        extracted_data["task_id"] = task_id
-        extracted_data["refers_back"] = refers_back
+    query_intent = _query_intent(command)
+    if query_intent:
+        data["intent"] = query_intent
+        return data
 
-    # DELETE TASK
-    elif words & delete_words and has_ref:
-        extracted_data["intent"] = "delete_task"
-        extracted_data["task_id"] = task_id
-        extracted_data["refers_back"] = refers_back
+    if weak:
+        _fill_add_task(text, doc, data)
+        return data
 
-    # SEARCH TASKS
-    elif words & {"find", "search"}:
-        extracted_data["intent"] = "search_tasks"
-
-        search_fillers = {
-            "find", "search", "for", "task", "tasks", "my", "me",
-            "the", "a", "please", "with", "containing", "about",
-        }
-        query_words = [
-            token.text for token in doc
-            if token.text.lower() not in search_fillers and not token.is_punct
-        ]
-        if query_words:
-            extracted_data["task_title"] = " ".join(query_words)
-
-    # EXPLICIT WEAK ADD
-    elif WEAK_ADD_RE.match(text):
-        _fill_add_task(user_input, doc, extracted_data)
-
-    # OVERDUE TASKS
-    elif "overdue" in words:
-        extracted_data["intent"] = "show_overdue"
-
-    # TODAY'S TASKS
-    elif "today" in words:
-        extracted_data["intent"] = "tasks_today"
-
-    # SHOW TASKS
-    elif (
-        words & {"show", "list", "display", "see", "view"}
-        or ("what" in words and "task" in words)
+    if not command and re.search(r"\b(?:hi|hello|hey|howdy)\b", text, re.I):
+        data["intent"] = "greeting"
+    elif verb in GREETING_WORDS or re.fullmatch(
+        r"good\s+(?:morning|afternoon|evening)", command, re.I
     ):
-        extracted_data["intent"] = "show_tasks"
+        data["intent"] = "greeting"
+    elif re.match(r"^(?:hi|hello|hey|howdy)\b", text, re.I) and re.fullmatch(
+        r"(?:there|friend)?", command, re.I
+    ):
+        data["intent"] = "greeting"
+    elif len(doc) >= 2:
+        data["intent"] = "unknown_hint"
 
-    # WEAK ADD ("I need to call the doctor")
-    elif words & WEAK_ADD:
-        _fill_add_task(user_input, doc, extracted_data)
-
-    # GREETING
-    elif words & {
-        "hi", "hello", "hey", "morning", "afternoon",
-        "evening", "sup", "howdy",
-    }:
-        extracted_data["intent"] = "greeting"
-
-    # UNKNOWN
-    if extracted_data["intent"] == "unknown" and len(doc) >= 2:
-        extracted_data["intent"] = "unknown_hint"
-
-    return extracted_data
+    return data
