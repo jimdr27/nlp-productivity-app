@@ -628,11 +628,28 @@ def parse_message(user_input):
         kind, task_id, remainder = _parse_target(body)
         has_target = kind in {"id", "reference", "missing", "invalid"}
 
-        if verb in EDIT_WORDS and has_target and (not weak or kind in {"id", "reference"}):
-            if MULTIPLE_TARGET_RE.match(remainder):
-                
+        if verb in EDIT_WORDS and has_target and (
+            not weak or kind in {"id", "reference"}
+        ):
+            # Reject ambiguous short edit commands such as
+            # "move 2 meetings to Friday".
+            if (
+                kind == "id"
+                and not TASK_PREFIX_RE.match(body)
+                and remainder
+                and not (
+                    EDIT_VALUE_RE.match(remainder)
+                    or EDIT_FIELD_RE.match(remainder)
+                )
+            ):
                 data["intent"] = "unknown_hint"
                 return data
+
+            # Reject commands targeting multiple tasks.
+            if MULTIPLE_TARGET_RE.match(remainder):
+                data["intent"] = "unknown_hint"
+                return data
+
             _fill_edit_task(verb, kind, task_id, remainder, data)
             return data
 
