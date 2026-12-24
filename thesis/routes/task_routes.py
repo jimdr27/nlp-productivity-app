@@ -1,6 +1,7 @@
 import re
 import sqlite3
 import time
+import json
 from dataclasses import asdict
 from datetime import datetime
 
@@ -1126,6 +1127,178 @@ def finish_interaction(message, input_method, metadata, response):
 
     return replace_payload(response, payload)
 
+
+
+def validate_gui_task_data(data, partial=False):
+    
+
+    if not isinstance(data, dict):
+        raise ValueError("Invalid request.")
+
+    if partial and not any(
+        field in data for field in ("title", "due_date")
+    ):
+        raise ValueError("Please provide a title or deadline to update.")
+
+    title = None
+    due = None
+
+    
+    if not partial or "title" in data:
+        title = data.get("title")
+
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Task title cannot be empty.")
+
+        title = title.strip()
+
+        if len(title) > 500:
+            raise ValueError("Task title cannot exceed 500 characters.")
+
+    
+    if "due_date" in data:
+        raw_due = data["due_date"]
+
+        if raw_due is None or raw_due == "":
+            if partial:
+                raise ValueError(
+                    "Omit the deadline field to keep the existing deadline."
+                )
+        else:
+            if not isinstance(raw_due, str):
+                raise ValueError("Invalid deadline.")
+
+            raw_due = raw_due.strip()
+
+            
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_due):
+                raw_due += " 23:59"
+
+            if not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}",
+                raw_due
+            ):
+                raise ValueError(
+                    "Use YYYY-MM-DD or YYYY-MM-DD HH:MM for the deadline."
+                )
+
+            try:
+                datetime.strptime(raw_due, "%Y-%m-%d %H:%M")
+            except ValueError:
+                raise ValueError("Invalid deadline.")
+
+            due = raw_due
+
+    return title, due
+
+
+def run_gui_action(intent, data, action, success_status=200):
+    """
+    Execute a GUI operation and record its research interaction.
+    """
+
+    message = json.dumps(data, ensure_ascii=False)
+
+    metadata = {
+        "intent": intent,
+        "expired": False,
+    }
+
+    try:
+        response = action()
+        outcome = response.get_json()["outcome"]
+
+        if outcome == "success":
+            response.status_code = success_status
+
+        elif outcome == "not_found":
+            response.status_code = 404
+
+        elif outcome == "no_change":
+            response.status_code = 409
+
+    except Exception:
+        current_app.logger.exception("Could not process GUI action.")
+
+        response = reply(
+            "error",
+            {"response": "Something went wrong while processing your request."},
+            500,
+        )
+
+    return finish_interaction(
+        message,
+        "gui_button",
+        metadata,
+        response,
+    )
+
+
+
+
+@task_bp.route("/tasks", methods=["POST"])
+def create_gui_task():
+    data = request.get_json(silent=True)
+
+    try:
+        title, due = validate_gui_task_data(data)
+    except ValueError as error:
+        return reply(
+            "invalid_input",
+            {"response": str(error)},
+            400,
+        )
+
+    return run_gui_action(
+        intent="add_task",
+        data={
+            "title": title,
+            "due_date": due,
+        },
+        action=lambda: do_add(title, due),
+        success_status=201,
+    )
+
+
+
+@task_bp.route("/tasks/<int:task_id>", methods=["PATCH"])
+def update_gui_task(task_id):
+
+    if not valid_task_id(task_id):
+        return reply(
+            "invalid_input",
+            {"response": "Invalid task ID."},
+            400,
+        )
+
+    data = request.get_json(silent=True)
+
+    try:
+        title, due = validate_gui_task_data(data, partial=True)
+    except ValueError as error:
+        return reply(
+            "invalid_input",
+            {"response": str(error)},
+            400,
+        )
+
+    changes = {"task_id": task_id}
+
+    if title is not None:
+        changes["title"] = title
+
+    if due is not None:
+        changes["due_date"] = due
+
+    return run_gui_action(
+        intent="edit_task",
+        data=changes,
+        action=lambda: handle_edit(
+            task_id=task_id,
+            title=title,
+            due=due,
+        ),
+    )
 
 @task_bp.route("/chat", methods=["POST"])
 def chat():

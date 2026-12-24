@@ -278,9 +278,29 @@ button:disabled {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 12px;
     padding: 14px 16px;
     border-bottom: 1px solid var(--border);
+}
+
+.panel-controls {
+    display: flex;
+    align-items: center;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.add-task-btn {
+    flex: 1;
+    background: var(--accent);
+    color: #07140f;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    white-space: nowrap;
 }
 
 .panel-heading {
@@ -342,16 +362,17 @@ button:disabled {
     border-radius: 10px;
     padding: 12px;
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-start;
-    gap: 8px;
+    gap: 10px;
     flex-shrink: 0;
     animation: fadeUp 0.2s ease;
 }
 
 .task-info {
     display: flex;
-    flex: 1;
+    flex: 1 1 140px;
     flex-direction: column;
     gap: 5px;
     min-width: 0;
@@ -382,6 +403,7 @@ button:disabled {
     display: flex;
     gap: 6px;
     flex-shrink: 0;
+    margin-left: auto;
 }
 
 .action-btn {
@@ -417,6 +439,16 @@ button:disabled {
     background: rgba(255, 99, 71, 0.25);
 }
 
+.edit-btn {
+    background: rgba(74, 158, 255, 0.15);
+    color: var(--user-color);
+    border-color: rgba(74, 158, 255, 0.3);
+}
+
+.edit-btn:hover:not(:disabled) {
+    background: rgba(74, 158, 255, 0.25);
+}
+
 .task-card.overdue {
     border-color: rgba(255, 99, 71, 0.65);
 }
@@ -448,6 +480,199 @@ button:disabled {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+}
+
+/* ============================================================
+   TASK CREATION AND EDITING DIALOG
+   ============================================================ */
+
+#taskDialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: calc(100% - 32px);
+    max-width: 440px;
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+
+    background: var(--surface);
+    color: var(--text);
+
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+
+    padding: 24px;
+
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+#taskDialog::backdrop {
+    background: rgba(0, 0, 0, 0.7);
+}
+
+
+/* Dialog form */
+
+#taskForm {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+
+/* Dialog header */
+
+.dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+}
+
+#taskDialogTitle {
+    font-family: var(--font-mono);
+    font-size: 1.15rem;
+    color: var(--accent);
+}
+
+.dialog-close-btn {
+    background: transparent;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+
+    width: 36px;
+    height: 36px;
+    padding: 0;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    font-size: 1.3rem;
+    flex-shrink: 0;
+}
+
+.dialog-close-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--text-muted);
+}
+
+
+/* Form fields */
+
+.form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+}
+
+.form-group label {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    color: var(--text);
+}
+
+.form-group input {
+    width: 100%;
+    min-width: 0;
+
+    background: var(--bg);
+    color: var(--text);
+
+    border: 1px solid #777777;
+    border-radius: 10px;
+
+    padding: 11px 12px;
+    font-family: var(--font-body);
+    font-size: 0.92rem;
+
+    transition: border-color 0.2s ease;
+}
+
+.form-group input::placeholder {
+    color: var(--text-muted);
+}
+
+.form-group input:focus {
+    border-color: var(--accent);
+}
+
+.form-group input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+
+.form-group input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+
+/* Form guidance and validation */
+
+.form-hint {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    line-height: 1.5;
+}
+
+.form-error {
+    color: var(--danger);
+    background: rgba(255, 99, 71, 0.1);
+
+    border: 1px solid rgba(255, 99, 71, 0.3);
+    border-radius: 8px;
+
+    padding: 10px 12px;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+
+/* Dialog action buttons */
+
+.dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.dialog-cancel-btn {
+    background: transparent;
+    color: var(--text-muted);
+
+    border: 1px solid var(--border);
+    border-radius: 8px;
+
+    padding: 10px 16px;
+    font-size: 0.85rem;
+}
+
+.dialog-cancel-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--text-muted);
+}
+
+#taskFormSubmit {
+    background: var(--accent);
+    color: #07140f;
+
+    border-radius: 8px;
+    padding: 10px 18px;
+
+    font-size: 0.85rem;
+    font-weight: 600;
 }
 
 @media (max-width: 768px) {
@@ -499,9 +724,34 @@ button:disabled {
         height: 44px;
     }
 
-    #userInput {
+
+    #taskDialog {
+    width: calc(100% - 24px);
+    padding: 18px;
+    }
+
+    .form-group input {
         font-size: 16px;
     }
+
+    .dialog-close-btn {
+        width: 44px;
+        height: 44px;
+    }
+
+    .dialog-actions button {
+        flex: 1;
+        min-height: 44px;
+    }
+
+    .add-task-btn,
+    .refresh-btn {
+        min-height: 44px;
+    }
+
+        #userInput {
+            font-size: 16px;
+        }
 }
 
 @media (prefers-reduced-motion: reduce) {

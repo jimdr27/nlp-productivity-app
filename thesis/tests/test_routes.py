@@ -1037,3 +1037,301 @@ def test_reset_does_not_modify_tasks_or_research_logs(client):
     assert pending_action(client) is None
     assert get_tasks() == original_tasks
     assert interaction_logs() == original_logs
+
+
+# ============================================================
+# DIRECT GUI TASK CREATION AND EDITING
+# ============================================================
+
+def gui_response(response, status, outcome):
+    """Check the HTTP and JSON contracts of a direct GUI operation."""
+    assert response.status_code == status, response.get_data(as_text=True)
+    assert response.is_json
+    data = response.get_json()
+    assert data["outcome"] == outcome, data
+    assert isinstance(data["response"], str)
+    return data
+
+
+@pytest.mark.parametrize("payload, expected_due", [
+    ({"title": "Read CSS"}, None),
+    ({"title": "Read CSS", "due_date": None}, None),
+    ({"title": "Read CSS", "due_date": ""}, None),
+    ({"title": "Read CSS", "due_date": "2026-03-03"}, "2026-03-03 23:59"),
+    ({"title": "Read CSS", "due_date": "2026-03-03 15:30"}, "2026-03-03 15:30"),
+])
+def test_gui_create_task(client, payload, expected_due):
+    gui_response(client.post("/api/tasks", json=payload), 201, "success")
+
+    tasks = get_tasks()
+    assert len(tasks) == 1
+    task = tasks[0]
+    assert task.title == "Read CSS"
+    assert task.due_date == expected_due
+    assert task.status == "pending"
+
+    listed = client.get("/api/tasks").get_json()
+    assert len(listed) == 1
+    assert listed[0]["id"] == task.id
+    assert listed[0]["title"] == task.title
+    assert listed[0]["due_date"] == expected_due
+    assert listed[0]["status"] == "pending"
+
+
+def test_gui_create_preserves_literal_title(client):
+    # Command words and dates in a GUI title are literal text, not NLP.
+    gui_response(client.post("/api/tasks", json={
+        "title": "  Show tasks today and Read CSS  "
+    }), 201, "success")
+    task = get_tasks()[0]
+    assert task.title == "Show tasks today and Read CSS"
+    assert task.due_date is None
+
+
+@pytest.mark.parametrize("payload", [
+    {},
+    [],
+    {"title": ""},
+    {"title": "   "},
+    {"title": None},
+    {"title": 123},
+    {"title": "x" * 501},
+    {"title": "Read CSS", "due_date": "tomorrow"},
+    {"title": "Read CSS", "due_date": "2026-02-30"},
+    {"title": "Read CSS", "due_date": "2026-03-03 25:00"},
+    {"title": "Read CSS", "due_date": 123},
+])
+def test_gui_create_rejects_invalid_input(client, payload):
+    gui_response(client.post("/api/tasks", json=payload), 400, "invalid_input")
+    assert get_tasks() == []
+    assert interaction_logs() == []
+    assert last_task(client) is None
+
+
+def test_gui_create_rejects_malformed_json(client):
+    response = client.post(
+        "/api/tasks", data="{invalid", content_type="application/json"
+    )
+    gui_response(response, 400, "invalid_input")
+    assert get_tasks() == []
+    assert interaction_logs() == []
+
+
+@pytest.mark.parametrize("payload, title, due", [
+    ({"title": "Read CSS"}, "Read CSS", "2026-03-03 10:00"),
+    ({"due_date": "2026-03-04"}, "Old title", "2026-03-04 23:59"),
+    ({"due_date": "2026-03-04 15:30"}, "Old title", "2026-03-04 15:30"),
+    ({"title": "Read CSS", "due_date": "2026-03-04 15:30"},
+     "Read CSS", "2026-03-04 15:30"),
+])
+def test_gui_edit_task(client, payload, title, due):
+    task_id = add_task("Old title", "2026-03-03 10:00")
+    response = client.patch(f"/api/tasks/{task_id}", json=payload)
+    gui_response(response, 200, "success")
+
+    task = get_task(task_id)
+    assert task.title == title
+    assert task.due_date == due
+    assert task.status == "pending"
+    assert [t.id for t in get_tasks()] == [task_id]
+
+
+@pytest.mark.parametrize("payload", [
+    {},
+    [],
+    {"title": " "},
+    {"title": 123},
+    {"title": "x" * 501},
+    {"due_date": "Friday"},
+    {"due_date": "2026-03-03 99:00"},
+    {"due_date": None},
+    {"due_date": ""},
+    {"title": "New title", "due_date": "invalid"},
+])
+def test_gui_edit_rejects_invalid_input_without_changes(client, payload):
+    task_id = add_task("Original", "2026-03-03 10:00")
+    original = get_task(task_id)
+
+    response = client.patch(f"/api/tasks/{task_id}", json=payload)
+    gui_response(response, 400, "invalid_input")
+
+    assert get_task(task_id) == original
+    assert interaction_logs() == []
+
+
+def test_gui_edit_nonexistent_task(client):
+    response = client.patch("/api/tasks/9999", json={"title": "New title"})
+    gui_response(response, 404, "not_found")
+    assert get_tasks() == []
+    logs = interaction_logs()
+    assert len(logs) == 1
+    assert logs[0][1:] == ("edit_task", "gui_button", "not_found")
+
+
+def test_gui_edit_completed_task(client):
+    task_id = add_task("Already finished")
+    complete_task(task_id)
+    original = get_task(task_id)
+
+    response = client.patch(f"/api/tasks/{task_id}", json={"title": "Changed"})
+    gui_response(response, 404, "not_found")
+    assert get_task(task_id) == original
+
+
+@pytest.mark.parametrize("task_id", [0, 2**63])
+def test_gui_edit_invalid_task_id(client, task_id):
+    response = client.patch(f"/api/tasks/{task_id}", json={"title": "Changed"})
+    gui_response(response, 400, "invalid_input")
+    assert interaction_logs() == []
+
+
+# ============================================================
+# GUI / CHAT CONTEXT, UNDO AND RESEARCH LOGGING
+# ============================================================
+
+def test_gui_create_supports_chat_undo(client):
+    gui_response(client.post("/api/tasks", json={"title": "Buy milk"}),
+                 201, "success")
+    task_id = get_tasks()[0].id
+
+    turn(client, "undo", outcome="success")
+    assert get_task(task_id) is None
+    assert last_task(client) is None
+
+
+def test_gui_edit_supports_chat_undo(client):
+    task_id = add_task("Original", "2026-03-03 10:00")
+    original = get_task(task_id)
+
+    gui_response(client.patch(f"/api/tasks/{task_id}", json={
+        "title": "Edited",
+        "due_date": "2026-03-04 15:00",
+    }), 200, "success")
+
+    turn(client, "undo", outcome="success")
+    assert get_task(task_id) == original
+
+
+def test_gui_create_clears_pending_and_sets_last_task(client):
+    turn(client, "add", outcome="slot_prompt")
+    assert pending_action(client) is not None
+
+    gui_response(client.post("/api/tasks", json={"title": "Buy milk"}),
+                 201, "success")
+    task_id = get_tasks()[0].id
+
+    assert pending_action(client) is None
+    assert last_task(client)["id"] == task_id
+    turn(client, "complete it", outcome="success")
+    assert get_task(task_id).status == "completed"
+
+
+def test_gui_edit_clears_pending_and_updates_last_task(client):
+    task_id = add_task("Original")
+    turn(client, "delete task", outcome="slot_prompt")
+    assert pending_action(client) is not None
+
+    gui_response(client.patch(f"/api/tasks/{task_id}", json={
+        "title": "Read CSS",
+    }), 200, "success")
+
+    assert pending_action(client) is None
+    assert last_task(client)["id"] == task_id
+    assert last_task(client)["title"] == "Read CSS"
+
+
+def test_invalid_gui_request_preserves_pending_action(client):
+    turn(client, "add", outcome="slot_prompt")
+    before = pending_action(client)
+    logs_before = interaction_logs()
+
+    gui_response(client.post("/api/tasks", json={"title": ""}),
+                 400, "invalid_input")
+
+    assert pending_action(client) == before
+    assert interaction_logs() == logs_before
+    assert get_tasks() == []
+
+
+def test_gui_interactions_are_logged_separately_from_chat(client):
+    gui_response(client.post("/api/tasks", json={
+        "title": "  Read CSS  ",
+        "due_date": "2026-03-03",
+    }), 201, "success")
+    task_id = get_tasks()[0].id
+
+    gui_response(client.patch(f"/api/tasks/{task_id}", json={
+        "title": "Read JavaScript",
+    }), 200, "success")
+    turn(client, "show tasks", outcome="success")
+
+    logs = interaction_logs()
+    assert len(logs) == 3
+    assert logs[0][1:] == ("add_task", "gui_button", "success")
+    assert json.loads(logs[0][0]) == {
+        "title": "Read CSS",
+        "due_date": "2026-03-03 23:59",
+    }
+    assert logs[1][1:] == ("edit_task", "gui_button", "success")
+    assert json.loads(logs[1][0]) == {
+        "task_id": task_id, "title": "Read JavaScript"
+    }
+    assert logs[2] == ("show tasks", "show_tasks", "chat", "success")
+
+
+def test_gui_operations_do_not_use_nlp(client, monkeypatch):
+    def fail_nlp(*args, **kwargs):
+        raise AssertionError("GUI operation must not invoke NLP")
+
+    monkeypatch.setattr(task_routes, "parse_message", fail_nlp)
+    gui_response(client.post("/api/tasks", json={"title": "Read CSS"}),
+                 201, "success")
+    task_id = get_tasks()[0].id
+    gui_response(client.patch(f"/api/tasks/{task_id}", json={
+        "title": "Read JavaScript"
+    }), 200, "success")
+    assert get_task(task_id).title == "Read JavaScript"
+
+
+def test_gui_create_processing_failure(client, monkeypatch):
+    def fail_add(*args, **kwargs):
+        raise sqlite3.OperationalError("Simulated database failure")
+
+    monkeypatch.setattr(task_routes, "add_task", fail_add)
+    gui_response(client.post("/api/tasks", json={"title": "Read CSS"}),
+                 500, "error")
+    assert get_tasks() == []
+    logs = interaction_logs()
+    assert len(logs) == 1
+    assert logs[0][1:] == ("add_task", "gui_button", "error")
+
+
+def test_gui_edit_processing_failure(client, monkeypatch):
+    task_id = add_task("Original")
+    original = get_task(task_id)
+
+    def fail_update(*args, **kwargs):
+        raise sqlite3.OperationalError("Simulated database failure")
+
+    monkeypatch.setattr(task_routes, "update_task", fail_update)
+    gui_response(client.patch(f"/api/tasks/{task_id}", json={
+        "title": "Changed"
+    }), 500, "error")
+    assert get_task(task_id) == original
+    logs = interaction_logs()
+    assert len(logs) == 1
+    assert logs[0][1:] == ("edit_task", "gui_button", "error")
+
+
+def test_gui_logging_failure_preserves_created_task(client, monkeypatch):
+    def fail_logging(*args, **kwargs):
+        raise sqlite3.OperationalError("Simulated logging failure")
+
+    monkeypatch.setattr(task_routes, "log_interaction", fail_logging)
+    data = gui_response(client.post("/api/tasks", json={
+        "title": "Read CSS"
+    }), 201, "success")
+
+    assert data["logging_failed"] is True
+    assert [t.title for t in get_tasks()] == ["Read CSS"]
+    assert interaction_logs() == []

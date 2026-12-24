@@ -11,6 +11,8 @@ const WELCOME_MESSAGE = "Hello! I'm your task assistant.<br><br>"
 
 let busy = false;
 
+let activeEditTask = null;
+
 function setStatus(state) {
     const labels = {
         checking: "Connecting…",
@@ -28,15 +30,35 @@ function setBusy(value, sending = false) {
     busy = value;
 
     const sendButton = document.getElementById("sendBtn");
+
     sendButton.disabled = value;
     sendButton.textContent = sending ? "Sending…" : "Send";
+
     document.getElementById("clearChat").disabled = value;
     document.getElementById("refreshTasks").disabled = value;
+    document.getElementById("addTaskBtn").disabled = value;
 
-    
+    // Prevent overlapping task operations.
     document.querySelectorAll(".task-actions button").forEach(button => {
         button.disabled = value || button.dataset.invalidId === "true";
     });
+
+    // Disable the task form while a request is being processed.
+    document.querySelectorAll("#taskForm input, #taskForm button")
+        .forEach(element => {
+            element.disabled = value;
+        });
+
+    const dialog = document.getElementById("taskDialog");
+    const submitButton = document.getElementById("taskFormSubmit");
+
+    submitButton.textContent = value && dialog.open
+        ? "Saving…"
+        : activeEditTask
+            ? "Save changes"
+            : "Add task";
+
+    syncTaskTimeInput();
 }
 
 function appendBotText(container, text) {
@@ -154,24 +176,52 @@ function formatDueDate(value) {
 }
 
 function createActionButton(action, task) {
-    const complete = action === "complete";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "action-btn " + (complete ? "complete-btn" : "delete-btn");
-    button.textContent = complete ? "✓" : "×";
 
-    const label = (complete ? "Complete" : "Delete") + " task #" + task.id;
+    const options = {
+        complete: {
+            symbol: "✓",
+            className: "complete-btn",
+            label: "Complete"
+        },
+        delete: {
+            symbol: "×",
+            className: "delete-btn",
+            label: "Delete"
+        },
+        edit: {
+            symbol: "✎",
+            className: "edit-btn",
+            label: "Edit"
+        }
+    };
+
+    const config = options[action];
+
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.className = "action-btn " + config.className;
+    button.textContent = config.symbol;
+
+    const label = config.label + " task #" + task.id;
+
     button.setAttribute("aria-label", label);
     button.title = label;
 
-    
     const validId = Number.isSafeInteger(task.id) && task.id > 0;
+
     button.dataset.invalidId = String(!validId);
     button.disabled = busy || !validId;
 
     if (validId) {
         button.addEventListener("click", () => {
-            quickAction(action, task.id);
+
+            if (action === "edit") {
+                openTaskDialog(task);
+            } else {
+                quickAction(action, task.id);
+            }
+
         });
     }
 
@@ -212,6 +262,7 @@ function createTaskCard(task) {
     const actions = document.createElement("div");
     actions.className = "task-actions";
     actions.append(
+        createActionButton("edit", task),
         createActionButton("complete", task),
         createActionButton("delete", task)
     );
@@ -365,21 +416,353 @@ async function refreshTaskList() {
     }
 }
 
+// ============================================================
+// GUI TASK FORM
+// ============================================================
+
+function syncTaskTimeInput() {
+
+    const dateInput = document.getElementById("taskDueDate");
+    const timeInput = document.getElementById("taskDueTime");
+
+    timeInput.disabled = busy || !dateInput.value;
+
+    if (!dateInput.value) {
+        timeInput.value = "";
+    }
+}
+
+
+function showTaskFormError(message) {
+
+    const errorElement = document.getElementById("taskFormError");
+
+    errorElement.textContent = message;
+    errorElement.hidden = false;
+}
+
+
+function clearTaskFormError() {
+
+    const errorElement = document.getElementById("taskFormError");
+
+    errorElement.textContent = "";
+    errorElement.hidden = true;
+}
+
+
+// ============================================================
+// OPEN TASK DIALOG
+// ============================================================
+
+function openTaskDialog(task = null) {
+
+    if (busy) return;
+
+    activeEditTask = task ? { ...task } : null;
+
+    const dialog = document.getElementById("taskDialog");
+    const form = document.getElementById("taskForm");
+    const heading = document.getElementById("taskDialogTitle");
+    const titleInput = document.getElementById("taskTitle");
+    const dateInput = document.getElementById("taskDueDate");
+    const timeInput = document.getElementById("taskDueTime");
+    const submitButton = document.getElementById("taskFormSubmit");
+    const deadlineHint = document.getElementById("deadlineHint");
+
+    form.reset();
+    clearTaskFormError();
+
+    deadlineHint.textContent =
+        "If no time is selected, the deadline defaults to 23:59.";
+
+    if (activeEditTask) {
+
+        heading.textContent = "Edit task";
+        submitButton.textContent = "Save changes";
+
+        titleInput.value = activeEditTask.title;
+
+        if (activeEditTask.due_date) {
+
+            const match = activeEditTask.due_date.match(
+                /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?$/
+            );
+
+            if (match) {
+                dateInput.value = match[1];
+                timeInput.value = match[2] || "23:59";
+            }
+
+            deadlineHint.textContent =
+                "You can change the existing deadline, but removing it is not currently supported.";
+        }
+
+    } else {
+
+        heading.textContent = "Add task";
+        submitButton.textContent = "Add task";
+
+    }
+
+    syncTaskTimeInput();
+
+    dialog.showModal();
+    titleInput.focus();
+}
+
+
+// ============================================================
+// CLOSE TASK DIALOG
+// ============================================================
+
+function closeTaskDialog() {
+
+    if (busy) return;
+
+    document.getElementById("taskDialog").close();
+}
+
+
+// ============================================================
+// SUBMIT TASK FORM
+// ============================================================
+
+async function submitTaskForm(event) {
+
+    event.preventDefault();
+
+    if (busy) return;
+
+    clearTaskFormError();
+
+    const dialog = document.getElementById("taskDialog");
+
+    const title = document.getElementById("taskTitle").value.trim();
+    const date = document.getElementById("taskDueDate").value;
+    const time = document.getElementById("taskDueTime").value;
+
+    // Validate the title.
+    if (!title) {
+        showTaskFormError("Please enter a task title.");
+        return;
+    }
+
+    if (title.length > 500) {
+        showTaskFormError("The task title cannot exceed 500 characters.");
+        return;
+    }
+
+    // Create a deadline in the format expected by Flask.
+    const dueDate = date
+        ? `${date} ${time || "23:59"}`
+        : null;
+
+    const isEditing = activeEditTask !== null;
+
+    let url = "/api/tasks";
+    let method = "POST";
+    let payload = {};
+
+    // --------------------------------------------------------
+    // EDIT MODE
+    // --------------------------------------------------------
+
+    if (isEditing) {
+
+        url = `/api/tasks/${activeEditTask.id}`;
+        method = "PATCH";
+
+        // Send only changed fields.
+        if (title !== activeEditTask.title) {
+            payload.title = title;
+        }
+
+        // Removing a deadline is not supported by the backend yet.
+        if (activeEditTask.due_date && !dueDate) {
+
+            showTaskFormError(
+                "Removing an existing deadline is not currently supported."
+            );
+
+            return;
+        }
+
+        if (dueDate && dueDate !== activeEditTask.due_date) {
+            payload.due_date = dueDate;
+        }
+
+        if (Object.keys(payload).length === 0) {
+
+            showTaskFormError("No changes to save.");
+
+            return;
+        }
+
+    // --------------------------------------------------------
+    // ADD MODE
+    // --------------------------------------------------------
+
+    } else {
+
+        payload = {
+            title: title,
+            due_date: dueDate
+        };
+    }
+
+    // Display the GUI operation in the conversation.
+    let actionMessage = isEditing
+        ? `Edit task #${activeEditTask.id}: ${title}`
+        : `Add task: ${title}`;
+
+    if (dueDate) {
+        actionMessage += ` (Due: ${formatDueDate(dueDate)})`;
+    }
+
+    addMessage("user", actionMessage, "gui_button");
+
+    setBusy(true);
+
+    let saved = false;
+
+    try {
+
+        const data = await fetchJSON(url, {
+            method: method,
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(payload)
+        });
+
+        if (
+            typeof data?.response !== "string"
+            || data.outcome !== "success"
+        ) {
+            throw new ApiError("Invalid GUI action response.", 200);
+        }
+
+        saved = true;
+
+        setStatus("online");
+
+        addMessage("bot", data.response);
+
+        if (data.logging_failed === true) {
+
+            addMessage(
+                "bot",
+                "The operation's research log could not be saved."
+            );
+
+            console.warn("The server reported a research logging failure.");
+        }
+
+        // Close only after the backend confirms success.
+        dialog.close();
+
+        await loadTasks();
+
+    } catch (error) {
+
+        console.error("Could not save task:", error);
+
+        reportConnectionError(error);
+
+        if (saved) {
+
+            addMessage(
+                "bot",
+                "The task was saved, but the task panel could not be refreshed."
+            );
+
+        } else if (
+            error instanceof ApiError
+            && error.status >= 400
+            && error.status < 500
+            && typeof error.payload?.response === "string"
+        ) {
+
+            showTaskFormError(error.payload.response);
+
+        } else {
+
+            showTaskFormError(
+                "Could not confirm the operation. Close the form and refresh the task list before retrying."
+            );
+        }
+
+    } finally {
+
+        setBusy(false);
+
+        if (saved) {
+            document.getElementById("addTaskBtn").focus();
+        }
+    }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+
     const input = document.getElementById("userInput");
     const form = document.getElementById("input-area");
+    const dialog = document.getElementById("taskDialog");
 
+    // Initial chatbot greeting.
     addMessage("bot", WELCOME_MESSAGE);
 
-    
+    // Chat submission.
     form.addEventListener("submit", event => {
+
         event.preventDefault();
+
         sendMessage();
     });
 
-    document.getElementById("clearChat").addEventListener("click", clearConversation);
-    document.getElementById("refreshTasks").addEventListener("click", refreshTaskList);
+    // Existing controls.
+    document.getElementById("clearChat")
+        .addEventListener("click", clearConversation);
+
+    document.getElementById("refreshTasks")
+        .addEventListener("click", refreshTaskList);
+
+    // Open the Add Task dialog.
+    document.getElementById("addTaskBtn")
+        .addEventListener("click", () => openTaskDialog());
+
+    // Dialog close and cancel buttons.
+    document.getElementById("closeTaskDialog")
+        .addEventListener("click", closeTaskDialog);
+
+    document.getElementById("cancelTaskDialog")
+        .addEventListener("click", closeTaskDialog);
+
+    // Submit the task form.
+    document.getElementById("taskForm")
+        .addEventListener("submit", submitTaskForm);
+
+    // Enable the time field only when a date has been selected.
+    document.getElementById("taskDueDate")
+        .addEventListener("change", syncTaskTimeInput);
+
+    // Prevent Escape from closing the dialog during a request.
+    dialog.addEventListener("cancel", event => {
+
+        if (busy) {
+            event.preventDefault();
+        }
+    });
+
+    // Clear editing state when the dialog closes.
+    dialog.addEventListener("close", () => {
+
+        activeEditTask = null;
+
+        clearTaskFormError();
+    });
 
     input.focus();
+
     refreshTaskList();
 });
